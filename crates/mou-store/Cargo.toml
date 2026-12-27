@@ -1,0 +1,16 @@
+[package]
+name = "mou-store"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "What mou keeps on disk: settings with their history, original values, state, and the log"
+
+[dependencies]
+mou-core.workspace = true
+mou-sys.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

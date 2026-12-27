@@ -1,0 +1,25 @@
+[package]
+name = "mou"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Personal mouse customization for macOS"
+
+[features]
+# Only for the isolated local update check. Never set for distribution.
+update-test = ["mou-sys/update-test"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+mou-core.workspace = true
+mou-sys.workspace = true
+mou-store.workspace = true
+mou-uninstall.workspace = true
+
+[dev-dependencies]
+mou-core = { workspace = true, features = ["fake-device"] }
+
+[lints]
+workspace = true

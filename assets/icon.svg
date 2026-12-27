@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#2FB7A6"/>
+      <stop offset="1" stop-color="#125E74"/>
+    </linearGradient>
+    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF"/>
+      <stop offset="1" stop-color="#DCEBEC"/>
+    </linearGradient>
+  </defs>
+  <!-- The tile, with the margins of the icon grid of macOS -->
+  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#sky)"/>
+  <!-- The path of one notch: a quick start that runs out gently -->
+  <path d="M 164 780 C 300 780 316 300 512 300 C 660 300 740 252 860 252" fill="none"
+        stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="34" stroke-linecap="round"/>
+  <!-- The mouse, tilted into the movement -->
+  <g transform="rotate(14 512 540)">
+    <rect x="352" y="292" width="320" height="500" rx="160" fill="#0B3C4C" fill-opacity="0.28" transform="translate(0 18)"/>
+    <rect x="352" y="292" width="320" height="500" rx="160" fill="url(#body)"/>
+    <path d="M 352 500 L 672 500" stroke="#9FC0C5" stroke-width="10"/>
+    <rect x="482" y="352" width="60" height="124" rx="30" fill="#FF8A4C"/>
+    <rect x="482" y="352" width="60" height="50" rx="25" fill="#FFB48A"/>
+  </g>
+</svg>

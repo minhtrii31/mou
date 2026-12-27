@@ -1,0 +1,15 @@
+[package]
+name = "mou-uninstall"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "Removes mou completely, and nothing else"
+
+[dependencies]
+mou-core.workspace = true
+mou-store.workspace = true
+mou-sys.workspace = true
+
+[lints]
+workspace = true

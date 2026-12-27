@@ -1,0 +1,24 @@
+mou needs macOS 27 or later and a Mac with Apple silicon.
+
+ENGLISH
+
+1. Drag mou to the Applications folder and open it there.
+2. macOS says that mou was not opened, because mou is not registered with Apple. Click Done.
+3. Open System Settings > Privacy & Security, scroll down to Security, and click Open Anyway next to mou.
+   macOS offers this for about an hour after step 2. Confirm with your password or Touch ID.
+4. mou opens and shows how to give it the permission it needs.
+
+You do this once. Only do it if you got mou from someone you trust.
+To remove mou, choose General > Uninstall mou… in its settings.
+
+
+TIẾNG VIỆT
+
+1. Kéo mou vào thư mục Ứng dụng rồi mở từ đó.
+2. macOS báo chưa mở mou, vì mou không đăng ký với Apple. Bấm Xong.
+3. Mở Cài đặt hệ thống > Quyền riêng tư & Bảo mật, cuộn xuống phần Bảo mật và bấm Vẫn mở ở dòng nói về mou.
+   macOS chỉ hiện nút này trong khoảng một giờ sau bước 2. Xác nhận bằng mật khẩu hoặc Touch ID.
+4. mou mở ra và chỉ cách cấp quyền mà nó cần.
+
+Bạn chỉ phải làm một lần. Chỉ làm khi bạn nhận mou từ người mình tin.
+Muốn gỡ mou, chọn Cài đặt chung > Gỡ cài đặt mou… trong phần cài đặt của mou.
