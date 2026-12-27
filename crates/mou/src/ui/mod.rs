@@ -81,9 +81,10 @@ impl Interface {
     }
 
     pub fn refresh(&self, app: &App) {
-        let count = app.config().rules.len();
-        self.selected.set(self.selected.get().min(count.saturating_sub(1)));
+        let config = app.config();
+        self.selected.set(self.selected.get().min(config.rules.len().saturating_sub(1)));
         let status = app.status();
+        self.menu.show(config.general.menu_bar_icon);
         self.menu.set_state(status == Status::Active, status.text());
         let main = self.main.borrow().clone();
         if let Some(m) = main {

@@ -1,10 +1,14 @@
 //! Questions, file dialogs, and the clipboard.
 
-use super::{View, mtm, ns};
+use super::layout::{Align, column, padded, row, sections, spacer};
+use super::{Button, Checkbox, Label, Style, View, Window, app_icon, mtm, ns};
+#[cfg(any(debug_assertions, feature = "update-test"))]
+use objc2::Message;
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSModalResponseOK, NSOpenPanel,
-    NSPasteboard, NSPasteboardTypeString, NSSavePanel, NSWindow, NSWindowStyleMask,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSButton, NSModalPanelWindowLevel,
+    NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString, NSSavePanel, NSWindow,
+    NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use std::path::PathBuf;
@@ -23,18 +27,89 @@ pub fn alert(
     critical: bool,
     extra: Option<(&View, f64, f64)>,
 ) -> Answer {
-    Answer::ask(title, text, buttons, critical, extra, None)
+    Answer::ask(title, text, buttons, critical, extra)
+}
+
+/// A new version, and what to do about it. An alert would put all of this into one narrow, tall column.
+pub struct Offer<'a> {
+    pub title: &'a str,
+    pub note: &'a str,
+    pub text: &'a str,
+    pub check: &'a Checkbox,
+    /// Yes, not now, and never. Escape and an interrupted question mean “not now”.
+    pub buttons: [&'a str; 3],
+}
+
+const OFFER_WIDTH: f64 = 420.0;
+
+impl Offer<'_> {
+    /// Asks on the window that is in front, and waits.
+    pub fn ask(&self) -> Answer {
+        let [yes, later, never]: [Button; 3] = std::array::from_fn(|i| {
+            Button::new(self.buttons[i], move || {
+                NSApplication::sharedApplication(mtm())
+                    .stopModalWithCode(NSAlertFirstButtonReturn + isize::try_from(i).unwrap_or(1));
+            })
+        });
+        let (yes, later) = (yes.default(), later.cancel());
+        let head = vec![
+            Label::new(self.title, Style::Heading).unbroken().into(),
+            Label::new(self.note, Style::Note).into(),
+        ];
+        let content = sections(
+            14.0,
+            vec![
+                row(12.0, Align::Center, vec![app_icon(40.0), column(2.0, head), spacer()]),
+                Label::new(self.text, Style::Body).into(),
+                self.check.view(),
+                row(8.0, Align::Center, vec![never.view(), spacer(), later.view(), yes.view()]),
+            ],
+        );
+        let w = Window::new(self.title, (OFFER_WIDTH, 200.0), false);
+        w.hide_title();
+        w.set_content(&padded(content, 20.0, 20.0).width(OFFER_WIDTH));
+        w.fit();
+        #[cfg(feature = "update-test")]
+        let _timer = test_answer(
+            w.raw(),
+            &[&yes, &later, &never].map(|b| b.raw().clone()),
+            Some(self.check.raw()),
+            format!("{}\n{}\n{}", self.title, self.note, self.text),
+        );
+        #[cfg(debug_assertions)]
+        let _picture = picture(w.raw(), later.raw());
+        Answer::from_response(run_window(w.raw()), 3, 1)
+    }
+}
+
+/// Shows a window as a sheet of the one in front, or alone and above the others if there is none.
+fn run_window(w: &NSWindow) -> isize {
+    let app = NSApplication::sharedApplication(mtm());
+    app.activate();
+    let parent = front(&app);
+    if let Some(p) = &parent {
+        p.beginSheet_completionHandler(w, None);
+    } else {
+        // It is a question, so there is nothing to close or to put into the Dock.
+        w.setStyleMask(NSWindowStyleMask::Titled | NSWindowStyleMask::FullSizeContentView);
+        w.setLevel(NSModalPanelWindowLevel);
+        w.center();
+    }
+    let response = app.runModalForWindow(w);
+    if let Some(p) = &parent {
+        p.endSheet(w);
+    }
+    w.orderOut(None);
+    response
 }
 
 impl Answer {
-    /// With a cancel button, Escape and interrupted dialogs choose it even when its title is custom.
-    pub fn ask(
+    fn ask(
         title: &str,
         text: &str,
         buttons: &[&str],
         critical: bool,
         extra: Option<(&View, f64, f64)>,
-        cancel: Option<usize>,
     ) -> Self {
         let a = NSAlert::new(mtm());
         a.setMessageText(&ns(title));
@@ -42,7 +117,7 @@ impl Answer {
         if critical {
             a.setAlertStyle(NSAlertStyle::Critical);
         }
-        let safe = cancel.or((buttons.len() > 1).then(|| buttons.len() - 1));
+        let safe = (buttons.len() > 1).then(|| buttons.len() - 1);
         for (i, b) in buttons.iter().enumerate() {
             let button = a.addButtonWithTitle(&ns(b));
             if safe == Some(i) {
@@ -59,9 +134,14 @@ impl Answer {
         }
         NSApplication::sharedApplication(mtm()).activate();
         #[cfg(feature = "update-test")]
-        let _timer = test_answer(&a, cancel);
+        let _timer = {
+            let message = format!("{}\n{}", a.messageText(), a.informativeText());
+            // SAFETY: the window of an alert exists as long as the alert.
+            test_answer(&a.window(), &a.buttons().to_vec(), None, message)
+        };
         #[cfg(debug_assertions)]
-        let _picture = picture(&a);
+        // SAFETY: as above.
+        let _picture = a.buttons().lastObject().and_then(|b| picture(&a.window(), &b));
         Self::from_response(run(&a), buttons.len(), safe.unwrap_or(0))
     }
 
@@ -97,14 +177,19 @@ fn front(app: &NSApplication) -> Option<Retained<NSWindow>> {
 
 /// Takes a picture of the question and cancels it, for checking the interface during development.
 #[cfg(debug_assertions)]
-fn picture(a: &Retained<NSAlert>) -> Option<crate::runloop::Timer> {
+fn picture(w: &NSWindow, cancel: &NSButton) -> Option<crate::runloop::Timer> {
     let file = PathBuf::from(std::env::var_os("MOU_SNAPSHOTS")?).join(PICTURE.take()?);
-    let a = a.clone();
+    let (w, cancel) = (w.retain(), cancel.retain());
+    if file.to_string_lossy().ends_with("dark.png") {
+        // SAFETY: reads a constant of the framework.
+        let dark =
+            objc2_app_kit::NSAppearance::appearanceNamed(unsafe { objc2_app_kit::NSAppearanceNameDarkAqua });
+        objc2_app_kit::NSAppearanceCustomization::setAppearance(&*w, dark.as_deref());
+    }
     let timer = crate::runloop::Timer::new(move || {
-        super::window::snapshot(&a.window(), &file);
-        let last = a.buttons().count() - 1;
-        // SAFETY: an alert has at least one button, which accepts a click without a sender.
-        unsafe { a.buttons().objectAtIndex(last).performClick(None) };
+        super::window::snapshot(&w, &file);
+        // SAFETY: a button accepts a click without a sender.
+        unsafe { cancel.performClick(None) };
     });
     timer.set(Some(crate::time::now() + 900 * mou_core::types::MS));
     Some(timer)
@@ -123,33 +208,34 @@ pub fn picture_next(file: &str) {
 
 /// Exercise the real controls in the modal run loop of the isolated test app.
 #[cfg(feature = "update-test")]
-fn test_answer(a: &objc2::rc::Retained<NSAlert>, cancel: Option<usize>) -> Option<crate::runloop::Timer> {
-    use objc2_app_kit::NSButton;
+fn test_answer(
+    w: &NSWindow,
+    buttons: &[Retained<NSButton>],
+    check: Option<&NSButton>,
+    message: String,
+) -> Option<crate::runloop::Timer> {
     let home = PathBuf::from(std::env::var_os("MOU_HOME")?);
     if !home.is_absolute() {
         return None;
     }
     let requested = std::env::var("MOU_TEST_ALERT").ok()?.parse::<usize>().ok()?;
-    let check = a.accessoryView().and_then(|v| v.downcast::<NSButton>().ok());
     // Only the update offer and informational messages, never other questions such as uninstall.
-    let index = match a.buttons().count() {
-        3 if cancel == Some(1) && check.is_some() && requested < 3 => requested,
-        1 => 0,
-        _ => return None,
-    };
-    let a = a.clone();
+    let index = if check.is_some() { requested } else { 0 };
+    if check.is_none() && buttons.len() != 1 {
+        return None;
+    }
+    let (w, button, check) = (w.retain(), buttons.get(index)?.clone(), check.map(Message::retain));
     let timer = crate::runloop::Timer::new(move || {
         if let Some(check) = &check {
             if std::env::var("MOU_TEST_TOGGLE").as_deref() == Ok("1") {
                 // SAFETY: a checkbox accepts a click without a sender.
                 unsafe { check.performClick(None) };
             }
-            super::window::snapshot(&a.window(), &home.join("offer.png"));
+            super::window::snapshot(&w, &home.join("offer.png"));
         }
-        let message = format!("{}\n{}", a.messageText(), a.informativeText());
-        let _ = std::fs::write(home.join("alert.txt"), message);
-        // SAFETY: the index was checked above and an alert button accepts a click without a sender.
-        unsafe { a.buttons().objectAtIndex(index).performClick(None) };
+        let _ = std::fs::write(home.join("alert.txt"), &message);
+        // SAFETY: a button accepts a click without a sender.
+        unsafe { button.performClick(None) };
     });
     timer.set(Some(crate::time::now() + 500 * mou_core::types::MS));
     Some(timer)

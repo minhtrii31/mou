@@ -971,6 +971,8 @@ pub struct General {
     /// Change scroll events that other programs post, such as remote-control tools.
     pub change_synthetic_events: bool,
     pub language: Language,
+    /// Without the icon, opening mou again shows its window.
+    pub menu_bar_icon: bool,
     pub check_updates: bool,
     pub update_interval: UpdateInterval,
     pub install_updates: bool,
@@ -987,6 +989,7 @@ impl Default for General {
             keep_versions: 50,
             change_synthetic_events: false,
             language: Language::System,
+            menu_bar_icon: true,
             check_updates: true,
             update_interval: UpdateInterval::Weekly,
             install_updates: false,

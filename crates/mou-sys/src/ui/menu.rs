@@ -483,7 +483,9 @@ fn attach_delegate(menu: &NSMenu, build: Build, titled: bool) -> Retained<Delega
 }
 
 pub struct StatusMenu {
-    item: Retained<NSStatusItem>,
+    menu: Retained<NSMenu>,
+    /// Hiding it takes it out of the menu bar. macOS could hide it, too, but would write that into a file of its own.
+    item: RefCell<Option<Retained<NSStatusItem>>>,
 }
 
 /// mou's mark in one color: a mouse from above, with one button of glass as in the icon of the app. While mou is
@@ -535,24 +537,38 @@ impl StatusMenu {
     /// The menu as a window of its own, for pictures.
     #[cfg(debug_assertions)]
     pub fn picture(&self, file: &std::path::Path, dark: bool) {
-        let Some(menu) = self.item.menu(mtm()) else { return };
-        super::window::picture_of_menu(&menu, file, dark);
+        super::window::picture_of_menu(&self.menu, file, dark);
     }
 
-    /// `build` is called each time the menu opens.
+    /// `build` is called each time the menu opens. The icon appears with the first state.
     pub fn new(build: impl Fn() -> Vec<Item> + 'static) -> Self {
-        let item = NSStatusBar::systemStatusBar().statusItemWithLength(NSVariableStatusItemLength);
         let menu = NSMenu::new(mtm());
         attach_builder(&menu, Box::new(build));
-        item.setMenu(Some(&menu));
-        let s = Self { item };
-        s.set_state(true, "mou");
-        s
+        Self { menu, item: RefCell::new(None) }
+    }
+
+    /// Whether the icon is in the menu bar.
+    pub fn is_shown(&self) -> bool {
+        self.item.borrow().is_some()
+    }
+
+    pub fn show(&self, on: bool) {
+        if on == self.is_shown() {
+            return;
+        }
+        let bar = NSStatusBar::systemStatusBar();
+        if on {
+            let item = bar.statusItemWithLength(NSVariableStatusItemLength);
+            item.setMenu(Some(&self.menu));
+            self.item.replace(Some(item));
+        } else if let Some(item) = self.item.take() {
+            bar.removeStatusItem(&item);
+        }
     }
 
     /// The mark, what VoiceOver says for it, and the switch of the menu if it is open.
     pub fn set_state(&self, active: bool, description: &str) {
-        if let Some(b) = self.item.button(mtm()) {
+        if let Some(b) = self.item.borrow().as_ref().and_then(|i| i.button(mtm())) {
             b.setImage(Some(&symbol(active)));
             b.setAccessibilityLabel(Some(&ns(description)));
             b.setToolTip(Some(&ns(description)));
@@ -566,6 +582,6 @@ impl StatusMenu {
 
 impl Drop for StatusMenu {
     fn drop(&mut self) {
-        NSStatusBar::systemStatusBar().removeStatusItem(&self.item);
+        self.show(false);
     }
 }

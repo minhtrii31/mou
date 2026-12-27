@@ -122,6 +122,18 @@ fn update_choices_survive_saving_and_do_not_change_the_mouse_settings() {
     }
 }
 
+#[test]
+fn the_icon_in_the_menu_bar_is_there_unless_somebody_hides_it() {
+    for c in [Config::starter(), parse(FULL).unwrap(), parse("").unwrap()] {
+        assert!(c.general.menu_bar_icon);
+    }
+    let mut c = parse(FULL).unwrap();
+    c.general.menu_bar_icon = false;
+    let saved = update_text(FULL, &c);
+    assert!(saved.contains("menu-bar-icon = false"));
+    assert_eq!(parse(&saved).unwrap(), c);
+}
+
 /// Every kind of mistake must point to its exact line.
 #[test]
 fn errors_point_to_the_line() {

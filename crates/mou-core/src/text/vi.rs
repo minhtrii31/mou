@@ -475,6 +475,8 @@ pub const ALL: &[(&str, &str)] = &[
     ("English", "English"),
     ("Tiếng Việt", "Tiếng Việt"),
     ("Open at login", "Mở khi đăng nhập"),
+    ("Show mou in the menu bar", "Hiện mou trên thanh menu"),
+    ("Without the icon, open mou again to see its window.", "Khi đã ẩn biểu tượng, hãy mở lại mou để hiện cửa sổ."),
     ("The login item was not changed", "Chưa đổi được mục đăng nhập"),
     ("Open Login Items…", "Mở Mục đăng nhập…"),
     ("Switched off in System Settings. Allow mou there.", "Đang bị tắt trong Cài đặt hệ thống. Hãy cho phép mou ở đó."),

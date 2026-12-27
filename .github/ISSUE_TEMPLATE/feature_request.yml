@@ -1,0 +1,19 @@
+name: Idea
+description: Something mou could do for you. English or Vietnamese.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: goal
+    attributes:
+      label: What do you want to do, and what is in the way?
+      description: "Bạn có thể viết bằng tiếng Việt."
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How could mou help?
+  - type: textarea
+    id: now
+    attributes:
+      label: How do you do it today?

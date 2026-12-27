@@ -3,6 +3,7 @@
 use super::{Interface, mapping, setup, window};
 use crate::app::App;
 use mou_core::config::Smoothing;
+use mou_core::text::{self, Lang};
 use mou_core::types::MS;
 use mou_sys::runloop::Timer;
 use mou_sys::time;
@@ -133,6 +134,19 @@ impl Interface {
             if want("menu") {
                 self.menu.picture(&folder.join(format!("menu-{look}.png")), dark);
             }
+            if want("offer") {
+                let notes: serde_json::Value =
+                    serde_json::from_str(include_str!("../../../../assets/release.json")).unwrap_or_default();
+                let notes = notes[if text::lang() == Lang::Vietnamese { "vi" } else { "en" }].as_str();
+                self.show_window(app, Some("scrolling"));
+                for file in ["offer", "offer-alone"] {
+                    mou_sys::ui::picture_next(&format!("{file}-{look}.png"));
+                    super::offer_update("1.2.0", "1.2.1", notes.unwrap_or_default(), false);
+                    if let Some(m) = kept(&self.main) {
+                        m.window().close();
+                    }
+                }
+            }
             if want("alert") {
                 self.show_window(app, Some("scrolling"));
                 mou_sys::ui::picture_next(&format!("alert-{look}.png"));
@@ -242,6 +256,20 @@ impl Interface {
         self.edit_mapping(app, &mapping::Edit::Existing(last));
         let e = self.editor.borrow().clone();
         say("  remove it", e.is_some_and(|e| e.window().click("Remove")) && maps() == last);
+
+        self.show_settings(app, Some("general"));
+        let prefs = kept(&self.prefs);
+        let switch = || prefs.as_ref().is_some_and(|p| p.window().click("Show mou in the menu bar"));
+        say("hide the icon", self.menu.is_shown() && switch() && !self.menu.is_shown());
+        w.close();
+        prefs.iter().for_each(|p| p.window().close());
+        // What happens when somebody opens mou while it runs.
+        self.show_main(app);
+        say(
+            "  opening mou again shows its window",
+            kept(&self.main).is_some_and(|m| m.window().is_visible()),
+        );
+        say("show the icon again", switch() && self.menu.is_shown());
 
         // One window at a time, from the first start on.
         let main = || self.main.borrow().as_ref().is_some_and(|m| m.window().is_visible());

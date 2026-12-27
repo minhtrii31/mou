@@ -10,7 +10,7 @@ use mou_core::tf;
 use mou_sys::login::{self, LoginItem};
 use mou_sys::private::Feature;
 use mou_sys::ui::{
-    self, Align, Answer, Button, Checkbox, Holder, Label, Popup, Recorder, Slider, Spinner, Style, Switch,
+    self, Align, Button, Checkbox, Holder, Label, Offer, Popup, Recorder, Slider, Spinner, Style, Switch,
     Tab, Tabs, TextField, View, Window, app_icon, card, line, live_line, row, section, sections, spacer,
     warning, wide,
 };
@@ -152,6 +152,9 @@ fn start(b: &Builder) -> Vec<View> {
         with(|a| a.edit(|c| c.general.panic_shortcut = k));
     });
     let taken = Label::new("", Style::Body);
+    let icon = Switch::new(t("Show mou in the menu bar"), |on| {
+        act(|a| a.edit(|c| c.general.menu_bar_icon = on));
+    });
     let login_switch = Switch::new(t("Open at login"), set_login);
     let login_text = Label::new("", Style::Note);
     let login_button = Button::new(t("Open Login Items…"), login::open_settings);
@@ -164,6 +167,11 @@ fn start(b: &Builder) -> Vec<View> {
             Some(row(8.0, Align::Center, vec![login_button.view(), login_switch.view()])),
         ),
         line(
+            t("Show mou in the menu bar"),
+            t("Without the icon, open mou again to see its window."),
+            Some(b.edits(icon.clone().into())),
+        ),
+        line(
             t("Pause and resume with"),
             t(
                 "Works everywhere and stops everything at once: held buttons are released, and the pointer gets its original speed.",
@@ -174,6 +182,7 @@ fn start(b: &Builder) -> Vec<View> {
     ];
     b.on_update(move |cx| {
         language.select(language_index(cx.config.general.language));
+        icon.set(cx.config.general.menu_bar_icon);
         shortcut.set(Some(&cx.config.general.panic_shortcut));
         let failed: Vec<String> = cx.app.failed_shortcuts.borrow().iter().map(ui::pretty).collect();
         taken_row.set_hidden(failed.is_empty());
@@ -241,15 +250,14 @@ fn updates(b: &Builder) -> View {
 pub fn offer_update(current: &str, new: &str, notes: &str, auto: bool) -> (usize, bool) {
     let install = Checkbox::new(t("Automatically install updates"), |_| {});
     install.set(auto);
-    let version = tf!("You’re using mou {}.", current);
-    let answer = Answer::ask(
-        &tf!("mou {} is available", new),
-        &format!("{version}\n\n{notes}"),
-        &[t("Update"), t("Later"), t("Skip This Version")],
-        false,
-        Some((&install.view(), 310.0, 24.0)),
-        Some(1),
-    );
+    let answer = Offer {
+        title: &tf!("mou {} is available", new),
+        note: &tf!("You’re using mou {}.", current),
+        text: notes,
+        check: &install,
+        buttons: [t("Update"), t("Later"), t("Skip This Version")],
+    }
+    .ask();
     (answer.0, install.is_on())
 }
 

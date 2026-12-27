@@ -321,6 +321,11 @@ fn on_click_of(b: &Retained<NSButton>, on_click: impl Fn() + 'static) {
 }
 
 impl Button {
+    #[cfg(any(debug_assertions, feature = "update-test"))]
+    pub(super) fn raw(&self) -> &Retained<NSButton> {
+        &self.0
+    }
+
     pub fn new(title: &str, on_click: impl Fn() + 'static) -> Self {
         let b = NSButton::new(mtm());
         b.setTitle(&ns(title));
@@ -413,6 +418,11 @@ impl From<Button> for View {
 pub struct Checkbox(Retained<NSButton>);
 
 impl Checkbox {
+    #[cfg(feature = "update-test")]
+    pub(super) fn raw(&self) -> &Retained<NSButton> {
+        &self.0
+    }
+
     pub fn new(title: &str, on_change: impl Fn(bool) + 'static) -> Self {
         let b = NSButton::new(mtm());
         b.setButtonType(NSButtonType::Switch);
