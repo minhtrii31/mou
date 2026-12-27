@@ -1,17 +1,18 @@
-//! Language, start at login, shortcut, updates, files, and removal.
+//! The settings window: language, start at login, shortcut, updates, files, and removal.
 
-use crate::app::{App, Status, act, with};
-use crate::ui::bind::{Builder, Range};
-use crate::ui::settings::Page;
-use crate::ui::{removal, transfer};
+use super::banner::Banner;
+use super::bind::{Builder, Cx, Range, Updates};
+use super::{removal, transfer, undo};
+use crate::app::{App, act, with};
 use mou_core::config::{Language, UpdateInterval};
 use mou_core::text::t;
 use mou_core::tf;
 use mou_sys::login::{self, LoginItem};
 use mou_sys::private::Feature;
 use mou_sys::ui::{
-    self, Align, Answer, Button, Checkbox, Label, Popup, Recorder, Slider, Style, Switch, TextField, View,
-    app_icon, card, line, live_line, row, section, sections, spacer, wide,
+    self, Align, Answer, Button, Checkbox, Holder, Label, Popup, Recorder, Slider, Spinner, Style, Switch,
+    Tab, Tabs, TextField, View, Window, app_icon, card, line, live_line, row, section, sections, spacer,
+    warning, wide,
 };
 
 pub fn open_file(f: &std::path::Path) {
@@ -40,72 +41,109 @@ fn button(title: &str, f: fn(&App)) -> Button {
     Button::new(title, move || act(f))
 }
 
-pub fn page() -> Page {
-    let b = Builder::default();
-    let mut groups =
-        vec![about(&b), card(start(&b)), updates(&b), section(t("Settings file"), "", files(&b))];
-    let missing: Vec<&str> = Feature::missing().into_iter().map(|f| t(f.title())).collect();
-    if !missing.is_empty() {
-        groups.push(card(vec![line(
-            t("Not available on this version of macOS"),
-            &tf!(
-                "macOS has changed, so these features are off: {}. Everything else works.",
-                missing.join(", ")
-            ),
-            None,
-        )]));
-    }
-    groups.push(card(vec![line(
-        t("Remove mou"),
-        t("Shows what will be removed and asks first."),
-        Some(button(t("Uninstall mou…"), removal::uninstall).into()),
-    )]));
-    Page { view: sections(26.0, groups), updates: b.finish() }
+/// With a longer name for VoiceOver, because the short title is only clear next to its row.
+fn named(title: &str, name: &str, f: fn(&App)) -> View {
+    let b = button(title, f);
+    b.set_name(name);
+    b.view()
 }
 
-fn about(b: &Builder) -> View {
-    let status = Label::new("", Style::Body);
-    let toggle = Button::new("", || {
-        with(|a| match a.status() {
-            Status::Active => a.set_paused(true),
-            _ => a.set_paused(false),
+/// Every row fits into this in both languages.
+const WIDTH: f64 = 500.0;
+
+const TABS: usize = 3;
+
+/// Makes the content of a tab.
+type Build = fn(&Builder) -> View;
+
+pub struct Prefs {
+    tabs: Tabs,
+    panes: Vec<(&'static str, Updates, Holder)>,
+    banner: Banner,
+}
+
+impl Prefs {
+    pub fn new() -> Self {
+        let tab = |id, title: &str, symbol| Tab { id, title: title.into(), symbol };
+        let parts: [(Tab, Build); TABS] = [
+            (tab("general", t("General"), "gearshape"), general),
+            (tab("updates", t("Updates"), "arrow.down.circle"), updates),
+            (tab("advanced", t("Advanced"), "gearshape.2"), advanced),
+        ];
+        let (mut panes, mut views) = (Vec::new(), Vec::new());
+        for (tab, build) in parts {
+            let b = Builder::default();
+            let (banner, content) = (Holder::default(), build(&b));
+            panes.push((tab.id, b.finish(), banner.clone()));
+            views.push((tab, sections(20.0, vec![banner.view(), content])));
+        }
+        let tabs = Tabs::new(WIDTH, views);
+        // The new tab may have been away while things changed.
+        tabs.on_tab(|_| act(App::refresh));
+        tabs.window().on_undo(|| with(undo::can_undo) == Some(true), || act(undo::undo));
+        tabs.window().on_close(|| {
+            act(|a| {
+                a.save_now();
+                a.interface.prefs_closed();
+            });
         });
-    });
-    let (s, c) = (status.clone(), toggle.clone());
-    b.on_update(move |cx| {
-        let now = cx.app.status();
-        s.set(now.text());
-        // Anything else is in the banner above the page.
-        let normal = matches!(now, Status::Active | Status::Paused);
-        s.view().set_hidden(!normal);
-        c.view().set_hidden(!normal);
-        c.set_title(match now {
-            Status::Active => t("Pause"),
-            _ => t("Resume"),
-        });
-    });
-    row(
-        14.0,
-        Align::Center,
-        vec![
-            app_icon(64.0),
-            sections(
-                2.0,
-                vec![
-                    Label::new(&format!("mou {}", env!("CARGO_PKG_VERSION")), Style::Title).into(),
-                    status.view(),
-                    Label::new(t("mou only goes online for updates and collects no data."), Style::Note)
-                        .into(),
-                ],
-            ),
-            toggle.view(),
-        ],
-    )
+        Self { tabs, panes, banner: Banner::new() }
+    }
+
+    pub fn window(&self) -> &Window {
+        self.tabs.window()
+    }
+
+    pub fn current(&self) -> &'static str {
+        self.tabs.current()
+    }
+
+    pub fn show(&self, app: &App, tab: Option<&str>) {
+        self.window().finish_editing();
+        if let Some(t) = tab {
+            self.tabs.select(t);
+        }
+        self.refresh(app);
+        self.window().show();
+    }
+
+    pub fn refresh(&self, app: &App) {
+        let config = app.config();
+        let cx = Cx::new(app, &config, app.interface.selected());
+        let mistake = self.banner.update_mistake(app);
+        let open = self.current();
+        for (_, updates, banner) in self.panes.iter().filter(|p| p.0 == open) {
+            banner.set(self.banner.view());
+            banner.view().set_hidden(!mistake);
+            updates.run(&cx, mistake);
+        }
+        self.tabs.fit();
+    }
+}
+
+fn general(b: &Builder) -> View {
+    let mut groups = vec![card(start(b))];
+    let missing: Vec<&str> = Feature::missing().into_iter().map(|f| t(f.title())).collect();
+    if !missing.is_empty() {
+        let text = tf!(
+            "macOS has changed, so these features are off: {}. Everything else works.",
+            missing.join(", ")
+        );
+        groups.push(card(vec![wide(warning(&Label::new(&text, Style::Body)))]));
+    }
+    sections(20.0, groups)
+}
+
+pub fn set_login(on: bool) {
+    if let Err(e) = login::set(on) {
+        ui::alert(t("The login item was not changed"), &e, &[t("OK")], false, None);
+    }
+    with(App::refresh);
 }
 
 fn start(b: &Builder) -> Vec<View> {
     let language = language_popup();
-    let shortcut = Recorder::new(t("Panic shortcut"), |k| {
+    let shortcut = Recorder::new(t("Pause and resume with"), |k| {
         if let Err(why) = k.as_hotkey() {
             ui::alert(t("This shortcut does not work"), &why, &[t("OK")], false, None);
             with(App::refresh);
@@ -113,18 +151,13 @@ fn start(b: &Builder) -> Vec<View> {
         }
         with(|a| a.edit(|c| c.general.panic_shortcut = k));
     });
-    let taken = Label::new("", Style::Warning);
-    let login_switch = Switch::new(t("Open at login"), |on| {
-        if let Err(e) = login::set(on) {
-            ui::alert(t("The login item was not changed"), &e, &[t("OK")], false, None);
-        }
-        with(App::refresh);
-    });
+    let taken = Label::new("", Style::Body);
+    let login_switch = Switch::new(t("Open at login"), set_login);
     let login_text = Label::new("", Style::Note);
     let login_button = Button::new(t("Open Login Items…"), login::open_settings);
-    let taken_row = wide(taken.view());
+    let taken_row = wide(warning(&taken));
     let rows = vec![
-        line(t("Language"), "", Some(language.view())),
+        line(t("Language"), "", Some(b.edits(language.view()))),
         live_line(
             t("Open at login"),
             Some(&login_text),
@@ -135,7 +168,7 @@ fn start(b: &Builder) -> Vec<View> {
             t(
                 "Works everywhere and stops everything at once: held buttons are released, and the pointer gets its original speed.",
             ),
-            Some(shortcut.view()),
+            Some(b.edits(shortcut.view())),
         ),
         taken_row.clone(),
     ];
@@ -161,6 +194,13 @@ fn start(b: &Builder) -> Vec<View> {
 fn updates(b: &Builder) -> View {
     let check = button(t("Check for Updates…"), App::check_updates);
     let status = Label::new("", Style::Note);
+    let busy = Spinner::new();
+    let version = Label::new(&format!("mou {}", env!("CARGO_PKG_VERSION")), Style::Heading);
+    let about = row(
+        12.0,
+        Align::Center,
+        vec![app_icon(48.0), sections(2.0, vec![version.view(), status.view()]), busy.view(), check.view()],
+    );
     let automatic = t("Automatically check for updates");
     let checks = Switch::new(automatic, |on| act(|a| a.edit(|c| c.general.check_updates = on)));
     let frequency = t("How often");
@@ -170,14 +210,13 @@ fn updates(b: &Builder) -> View {
             act(|a| a.edit(|c| c.general.update_interval = value));
         }
     });
-    let interval_row = line(frequency, "", Some(interval.view()));
+    let interval_row = line(frequency, "", Some(b.edits(interval.view())));
     let install = t("Automatically install updates");
     let installs = Switch::new(install, |on| act(|a| a.edit(|c| c.general.install_updates = on)));
     let rows = vec![
-        live_line(t("Updates"), Some(&status), Some(check.view())),
-        line(automatic, "", Some(checks.view())),
+        line(automatic, "", Some(b.edits(checks.clone().into()))),
         interval_row.clone(),
-        line(install, "", Some(installs.view())),
+        line(install, "", Some(b.edits(installs.clone().into()))),
     ];
     b.on_update(move |cx| {
         let g = &cx.config.general;
@@ -188,11 +227,14 @@ fn updates(b: &Builder) -> View {
         }
         installs.set(g.install_updates);
         let message = cx.app.update_status_text();
-        status.set(&message);
-        status.view().set_hidden(message.is_empty());
-        check.set_enabled(message.is_empty());
+        let idle = message.is_empty();
+        busy.spin(!idle);
+        let last = cx.app.update_result();
+        let rest = last.as_deref().unwrap_or(t("mou only goes online for updates and collects no data."));
+        status.set(if idle { rest } else { &message });
+        check.set_enabled(idle);
     });
-    card(rows)
+    sections(20.0, vec![card(vec![wide(about)]), card(rows)])
 }
 
 /// Returns the chosen button (update, later, or skip) and the preference for future updates.
@@ -211,7 +253,7 @@ pub fn offer_update(current: &str, new: &str, notes: &str, auto: bool) -> (usize
     (answer.0, install.is_on())
 }
 
-fn files(b: &Builder) -> View {
+fn advanced(b: &Builder) -> View {
     let keep = Slider::new(t("Earlier versions to keep"), 1.0, 500.0, |v| {
         with(|a| a.edit(|c| c.general.keep_versions = v.round() as u32));
     });
@@ -251,7 +293,7 @@ fn files(b: &Builder) -> View {
         line(
             t("From another mouse app"),
             t("Reads a JSON file with a list called “schemes” and never changes it."),
-            Some(button(t("Import…"), transfer::import_json).into()),
+            Some(named(t("Import…"), t("Import from another mouse app"), transfer::import_json)),
         ),
         line(
             t("Copy of these settings"),
@@ -260,20 +302,20 @@ fn files(b: &Builder) -> View {
                 8.0,
                 Align::Center,
                 vec![
-                    button(t("Import…"), transfer::import_mou).into(),
-                    button(t("Export…"), transfer::export).into(),
+                    named(t("Import…"), t("Import a copy of the settings"), transfer::import_mou),
+                    named(t("Export…"), t("Export a copy of the settings"), transfer::export),
                 ],
             )),
         ),
         line(
             t("Earlier versions to keep"),
             "",
-            Some(row(8.0, Align::Center, vec![keep.view(), keep_text.view().width(72.0)])),
+            Some(b.edits(row(8.0, Align::Center, vec![keep.view(), keep_text.view().width(72.0)]))),
         ),
         line(
             t("Also change scrolling from other programs"),
             t("Remote control and automation tools create such scrolling. Leave this off unless it feels wrong."),
-            Some(synthetic.view()),
+            Some(b.edits(synthetic.view())),
         ),
     ];
     b.on_update(move |cx| {
@@ -284,5 +326,10 @@ fn files(b: &Builder) -> View {
         synthetic.set(g.change_synthetic_events);
         path.set(&cx.app.store.borrow().paths().config().display().to_string());
     });
-    card(rows)
+    let remove = line(
+        t("Remove mou"),
+        t("Shows what will be removed and asks first."),
+        Some(button(t("Uninstall mou…"), removal::uninstall).into()),
+    );
+    sections(20.0, vec![section(t("Settings file"), "", card(rows)), card(vec![remove])])
 }

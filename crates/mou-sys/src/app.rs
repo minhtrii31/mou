@@ -65,6 +65,21 @@ pub fn locations(bundle_id: &str) -> Vec<std::path::PathBuf> {
         .collect()
 }
 
+/// The name that people know an app by, from its bundle ID or path. `None` if this Mac does not have it.
+pub fn name_of(id: &str) -> Option<String> {
+    let path = if id.starts_with('/') { id.into() } else { locations(id).into_iter().next()? };
+    let text = NSString::from_str(&path.to_string_lossy());
+    let files = objc2_foundation::NSFileManager::defaultManager();
+    let name = files.fileExistsAtPath(&text).then(|| files.displayNameAtPath(&text).to_string())?;
+    Some(name.strip_suffix(".app").map_or_else(|| name.clone(), String::from))
+}
+
+/// The bundle ID of an app at a path.
+pub fn id_at(path: &str) -> Option<String> {
+    let b = objc2_foundation::NSBundle::bundleWithPath(&NSString::from_str(path))?;
+    Some(b.bundleIdentifier()?.to_string())
+}
+
 /// Running apps with a Dock icon, as (name, bundle ID), sorted by name.
 pub fn list() -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = NSWorkspace::sharedWorkspace()

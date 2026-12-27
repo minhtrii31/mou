@@ -1,6 +1,7 @@
 //! Removes mou completely, and nothing else.
 #![forbid(unsafe_code)]
 
+pub mod outside;
 pub mod plan;
 pub mod remove;
 pub mod run;

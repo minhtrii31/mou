@@ -13,9 +13,9 @@ use mou_core::types::{Button, Mods, Point};
 use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType};
 use objc2_core_foundation::CFRetained;
 use objc2_core_graphics::{
-    CGAssociateMouseAndMouseCursorPosition, CGEvent, CGEventField, CGEventFlags, CGEventSource,
-    CGEventSourceStateID, CGEventTapLocation, CGEventType, CGMouseButton, CGScrollEventUnit,
-    CGWarpMouseCursorPosition,
+    CGAssociateMouseAndMouseCursorPosition, CGEvent, CGEventField, CGEventFilterMask, CGEventFlags,
+    CGEventSource, CGEventSourceStateID, CGEventSuppressionState, CGEventTapLocation, CGEventType,
+    CGMouseButton, CGScrollEventUnit, CGWarpMouseCursorPosition,
 };
 use objc2_foundation::NSPoint;
 
@@ -88,11 +88,20 @@ impl Default for Poster {
 
 impl Poster {
     pub fn new() -> Self {
-        Self {
-            source: CGEventSource::new(CGEventSourceStateID::HIDSystemState),
-            keys: KeyMap::default(),
-            switching: false,
+        let source = CGEventSource::new(CGEventSourceStateID::HIDSystemState);
+        // macOS can hold back the real mouse, trackpad and keyboard after a posted event. mou never wants that.
+        for state in [
+            CGEventSuppressionState::EventSuppressionStateSuppressionInterval,
+            CGEventSuppressionState::EventSuppressionStateRemoteMouseDrag,
+        ] {
+            CGEventSource::set_local_events_filter_during_suppression_state(
+                source.as_deref(),
+                CGEventFilterMask::all(),
+                state,
+            );
         }
+        CGEventSource::set_local_events_suppression_interval(source.as_deref(), 0.0);
+        Self { source, keys: KeyMap::default(), switching: false }
     }
 
     pub fn set_keymap(&mut self, keys: KeyMap) {
@@ -424,6 +433,18 @@ mod tests {
     fn read(hid: i64, field: CGEventField, phase: Phase, amount: f64) -> objc2::rc::Retained<NSEvent> {
         let e = Poster::new().touch_event(hid, field, phase, amount).unwrap();
         NSEvent::eventWithCGEvent(&e).unwrap()
+    }
+
+    #[test]
+    fn posted_events_never_hold_back_real_ones() {
+        let p = Poster::new();
+        let source = p.source.as_deref();
+        assert_eq!(CGEventSource::local_events_suppression_interval(source), 0.0);
+        let filter = CGEventSource::local_events_filter_during_suppression_state(
+            source,
+            CGEventSuppressionState::EventSuppressionStateRemoteMouseDrag,
+        );
+        assert!(filter.contains(CGEventFilterMask::all()), "{filter:?}");
     }
 
     #[test]

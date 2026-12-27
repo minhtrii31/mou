@@ -31,14 +31,14 @@ and normally open without another prompt.
 **Using 1.0.0?** Quit mou and install 1.1.0 or later once by hand. Replace the app in Finder and keep
 your settings folder. The uninstaller removes that folder, so skip it when upgrading.
 
-By default mou checks once a week and asks before installing. In **General**, choose daily, weekly or
+By default mou checks once a week and asks before installing. In **Settings > Updates**, choose daily, weekly or
 monthly (30 days), or turn off automatic checks. **Check for Updates…** works either way. A failed
-automatic check while offline retries quietly in an hour.
+automatic check says nothing and tries again: after an hour while offline, otherwise within a day.
 
 The notice shows your version, the new one and what changed. **Update** downloads and verifies the
 app, waits for you to finish dragging, then replaces and reopens mou. **Later** checks again tomorrow.
 **Skip This Version** hides this release from automatic checks. You can still check for it by hand.
-Turn on **Automatically install updates** in the notice or in General to let scheduled checks install
+Turn on **Automatically install updates** in the notice or in the settings to let scheduled checks install
 new versions and tell you afterwards.
 
 mou only uses the network for updates. It sends no settings, device information, installed version
@@ -49,7 +49,7 @@ and open it again.
 
 ## Use
 
-Click the mouse in the menu bar and choose **Settings…**
+Click the mouse in the menu bar and choose **Open mou**.
 
 | Page | What you find there |
 |---|---|
@@ -60,7 +60,9 @@ Click the mouse in the menu bar and choose **Settings…**
 | Devices | Connected devices, battery, type of wheel with suggested settings, settings inside of the mouse |
 | Inspector | Live: which device sent an event, which rules applied, and what mou made of it |
 | History | Every version of your settings, with a way back |
-| General | Pause, start at login, shortcut, updates, files, import and export |
+
+The switch at the bottom of the sidebar pauses mou. **Settings…** (Command-comma) has what concerns the app itself:
+language, start at login, the shortcut for pausing, updates, files, import and export, and removing mou.
 
 ### What a button can do
 
@@ -82,12 +84,13 @@ open, or one of more than 60 that are listed below.
 **If something goes wrong,** press **Control-Option-Command-P**. It pauses everything at once: events pass
 unchanged, held buttons are released, and the pointer gets its original speed. The same keys continue.
 
-**Something different in one app?** While that app is in front, click the mouse in the menu bar and choose
-**Only in …**: give the app its own settings, or turn mou off there, for example in a game or a remote desktop.
+**Something different in one app?** Choose the app in the menu at the top right of the window, under *New
+settings for*. Or, while that app is in front, click the mouse in the menu bar and choose **Settings for …** or **Turn Off in …**: give
+the app its own settings, or turn mou off there, for example in a game or a remote desktop.
 
-**English or Vietnamese:** mou speaks the language of macOS. General > Language chooses one yourself.
+**English or Vietnamese:** mou speaks the language of macOS. Settings > General chooses one yourself.
 
-**Coming from another mouse app?** General > Import… reads JSON settings with a list called `schemes`, says what does not
+**Coming from another mouse app?** Settings > Advanced > Import… reads JSON settings with a list called `schemes`, says what does not
 fit, and never changes the original.
 
 **Another mouse app is running?** mou notices and tells you, whatever its name. Use only one of them.
@@ -274,7 +277,7 @@ With `MOU_HOME` set, mou stores its data there instead of in `~/Library`.
 
 ## Uninstall
 
-Choose **General > Uninstall mou…** in the settings, or run the script. Both do the same, and both work if the
+Choose **Settings > Advanced > Uninstall mou…**, or run the script. Both do the same, and both work if the
 app is already in the Trash.
 
 ```bash
@@ -295,7 +298,7 @@ the uninstaller looks again and names everything that is still there; the script
 
 1. Quit mou from its menu. That restores the original pointer speed and settings inside of the mouse.
    Connect a Logitech mouse first if you changed its DPI with mou.
-2. If you switched on “Start mou when you log in”, remove mou in System Settings > General > Login Items &
+2. If you switched on “Open at login”, remove mou in System Settings > General > Login Items &
    Extensions.
 3. Remove the permissions of mou, and only of mou:
 

@@ -106,6 +106,8 @@ impl Devices {
         const MOUSE: u32 = 2;
         const DIGITIZER: u32 = 0x0d;
         const TOUCHPAD: u32 = 5;
+        // What macOS calls the acceleration setting that only trackpads follow.
+        const TRACKPAD_ACCELERATION: &str = "HIDTrackpadAcceleration";
         if !conforms(s, GENERIC, MOUSE) && !conforms(s, GENERIC, POINTER) {
             return None;
         }
@@ -117,11 +119,9 @@ impl Devices {
         let name = text(s, "Product");
         let is_magic_mouse = (APPLE.contains(&vendor) && MAGIC_MICE.contains(&product))
             || name.as_deref().is_some_and(|n| n.contains("Magic Mouse"));
-        let kind = if conforms(s, DIGITIZER, TOUCHPAD) && !is_magic_mouse {
-            DeviceKind::Trackpad
-        } else {
-            DeviceKind::Mouse
-        };
+        let is_trackpad = conforms(s, DIGITIZER, TOUCHPAD)
+            || text(s, "HIDPointerAccelerationType").as_deref() == Some(TRACKPAD_ACCELERATION);
+        let kind = if is_trackpad && !is_magic_mouse { DeviceKind::Trackpad } else { DeviceKind::Mouse };
         let name = name.unwrap_or_else(|| format!("Unnamed {} {vendor:04x}:{product:04x}", kind.name()));
         let info = DeviceInfo {
             kind,

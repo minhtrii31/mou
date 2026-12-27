@@ -10,8 +10,8 @@ use mou_core::tf;
 use mou_core::trigger::{Input, Trigger};
 use mou_core::types::{Button, Dir, Mods};
 use mou_sys::ui::{
-    Align, Button as Push, Checkbox, Label, Popup, Style, Switch, View, Window, card, line, padded, row,
-    scroller, section, sections, spacer,
+    Align, Button as Push, Checkbox, Ink, Label, Popup, Style, Switch, Symbol, View, Window, card, line,
+    padded, row, scroller, section, sections, spacer,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -35,6 +35,8 @@ pub struct Editor {
     rule: usize,
     /// Position in the rule, if this is not a new mapping.
     index: Option<usize>,
+    /// The rule when the window opened. The file can change meanwhile, and then the positions may mean something else.
+    before: Option<Rule>,
     mods: Vec<(Mods, Checkbox)>,
     hold: [Popup; 2],
     main: Popup,
@@ -48,6 +50,7 @@ pub struct Editor {
     for_buttons: View,
     for_wheel: View,
     message: Label,
+    sign: Symbol,
     record: Push,
     recording: Cell<bool>,
     /// A recorded trigger with more buttons than there are popups.
@@ -72,23 +75,31 @@ fn action_names() -> [&'static str; WHEEL] {
 pub enum Edit {
     Existing(usize),
     New(Trigger),
+    /// A new mapping that starts as this one, which belongs to a rule above.
+    Copy(Box<Mapping>),
 }
 
 impl Editor {
     pub fn new(app: &App, rule: usize, what: &Edit) -> Self {
         let index = match what {
             Edit::Existing(i) => Some(*i),
-            Edit::New(_) => None,
+            Edit::New(_) | Edit::Copy(_) => None,
         };
+        let before = app.config().rules.get(rule).cloned();
         let mapping = index
-            .and_then(|i| app.config().rules.get(rule)?.buttons.map.as_ref()?.0.get(i).cloned())
-            .unwrap_or_else(|| {
-                Mapping::new(match what {
-                    Edit::New(t) => t.clone(),
-                    Edit::Existing(_) => Trigger::button(Button::BACK),
-                })
+            .and_then(|i| before.as_ref()?.buttons.map.as_ref()?.0.get(i).cloned())
+            .unwrap_or_else(|| match what {
+                Edit::New(t) => Mapping::new(t.clone()),
+                Edit::Copy(m) => (**m).clone(),
+                Edit::Existing(_) => Mapping::new(Trigger::button(Button::BACK)),
             });
-        let buttons = all_buttons(true);
+        let mut buttons = all_buttons(true);
+        // A special button of a mouse that is not connected now.
+        for b in mapping.trigger.buttons().iter().chain(&mapping.trigger.hold) {
+            if !buttons.contains(b) {
+                buttons.push(*b);
+            }
+        }
         let mut mains: Vec<Main> = buttons.iter().map(|b| Main::Button(*b)).collect();
         mains.extend(Dir::ALL.map(Main::Wheel));
         let main_titles: Vec<String> = mains
@@ -168,15 +179,14 @@ impl Editor {
                     e.toggle_recording(a);
                 }
             });
-        })
-        .with_symbol("record.circle");
+        });
         let together = |p: &[Popup; 2]| row(6.0, Align::Center, vec![p[0].view(), p[1].view()]);
         let mut trigger = vec![
             line(t("Button or wheel"), "", Some(row(8.0, Align::Center, vec![record.view(), main.view()]))),
             line(
                 t("Modifier keys"),
                 "",
-                Some(row(12.0, Align::Center, mods.iter().map(|m| m.1.view()).collect())),
+                Some(row(10.0, Align::Center, mods.iter().map(|m| m.1.view()).collect())),
             ),
         ];
         let combined = !m.trigger.hold.is_empty() || m.trigger.buttons().len() > 1;
@@ -189,11 +199,24 @@ impl Editor {
                 line(t("While holding"), "", Some(together(&hold))),
             ],
         ));
-        let message = Label::new(" ", Style::Warning);
+        let message = Label::new("", Style::Note);
+        let sign = Symbol::new("exclamationmark.triangle", 15.0);
+        sign.tint(Ink::Warning);
+        let remove = Push::new(t("Remove"), || {
+            with(|a| {
+                let e = a.interface.editor.borrow().clone();
+                if let Some(e) = e {
+                    e.remove(a);
+                }
+            });
+        });
+        remove.view().set_hidden(index.is_none());
         let footer = row(
             8.0,
             Align::Center,
             vec![
+                remove.view(),
+                sign.view(),
                 message.view(),
                 spacer(),
                 Push::new(t("Cancel"), || act(|a| a.interface.close_editor())).cancel().into(),
@@ -219,7 +242,7 @@ impl Editor {
                 for_wheel.clone(),
             ],
         );
-        let window = Window::new(t("Mapping"), (640.0, 600.0), true);
+        let window = Window::new(t("Mapping"), (550.0, 580.0), true);
         window.set_content(&sections(
             0.0,
             vec![scroller(content).min_height(300.0), padded(footer, 24.0, 14.0)],
@@ -230,6 +253,7 @@ impl Editor {
             window,
             rule,
             index,
+            before,
             mods: mods.into(),
             hold,
             main,
@@ -242,6 +266,7 @@ impl Editor {
             for_buttons,
             for_wheel,
             message,
+            sign,
             record,
             recording: Cell::new(false),
             exact: RefCell::new(None),
@@ -268,6 +293,7 @@ impl Editor {
         e
     }
 
+    #[cfg(debug_assertions)]
     pub fn window(&self) -> &Window {
         &self.window
     }
@@ -356,45 +382,85 @@ impl Editor {
         for i in SWIPES {
             self.pickers[i].1.set_enabled(!self.drag.is_on());
         }
-        self.message.set(&self.mapping().err().unwrap_or_else(|| " ".into()));
+        self.warn(&self.mapping().err().unwrap_or_default());
+    }
+
+    /// Says what is still wrong. An empty text means that everything fits.
+    fn warn(&self, text: &str) {
+        self.sign.view().set_hidden(text.is_empty());
+        self.message.set(text);
     }
 
     fn toggle_recording(&self, app: &App) {
         if app.status() != Status::Active {
-            return self
-                .message
-                .set(t("Recording needs mou to be on. Choose the button from the list instead."));
+            return self.warn(t("Recording needs mou to be on. Choose the button from the list instead."));
         }
         let on = !self.recording.get();
         self.recording.set(on);
         app.events.send(Message::Capture(on));
         self.record.set_title(if on { t("Stop Recording") } else { t("Record with the Mouse") });
         if on {
+            self.sign.view().set_hidden(true);
             self.message.set(t("Press a button, or hold one and turn the wheel. Modifier keys count too."));
         } else {
             self.update();
         }
     }
 
-    pub fn captured(&self, trigger: &Trigger) {
+    /// Recording ends when mou does, because nothing would arrive any more.
+    pub fn refresh(&self, app: &App) {
+        if self.recording.get() && app.status() != Status::Active {
+            self.toggle_off();
+            self.warn(t("Recording needs mou to be on. Choose the button from the list instead."));
+        }
+    }
+
+    fn toggle_off(&self) {
         self.recording.set(false);
         self.record.set_title(t("Record with the Mouse"));
+    }
+
+    pub fn captured(&self, trigger: &Trigger) {
+        self.toggle_off();
         self.set_trigger(trigger);
         self.update();
+    }
+
+    /// Whether the rule is still the one that was opened. Says so if not.
+    fn is_current(&self, app: &App) -> bool {
+        let same = app.config().rules.get(self.rule) == self.before.as_ref();
+        if !same {
+            self.warn(t("The rule has changed meanwhile. Close this window and open the mapping again."));
+        }
+        same
+    }
+
+    fn remove(&self, app: &App) {
+        let Some(i) = self.index.filter(|_| self.is_current(app)) else { return };
+        app.edit(|c| {
+            let map = c.rules.get_mut(self.rule).and_then(|r| r.buttons.map.as_mut());
+            if let Some(m) = map.filter(|m| i < m.0.len()) {
+                m.0.remove(i);
+            }
+        });
+        app.interface.close_editor();
     }
 
     fn save(&self, app: &App) {
         self.window.finish_editing();
         let m = match self.mapping() {
             Ok(m) => m,
-            Err(e) => return self.message.set(&e),
+            Err(e) => return self.warn(&e),
         };
         let twice = app.config().rules.get(self.rule).is_some_and(|r: &Rule| {
             let map = r.buttons.map.iter().flat_map(|m| &m.0).enumerate();
             map.into_iter().any(|(i, o)| Some(i) != self.index && o.trigger == m.trigger)
         });
         if twice {
-            return self.message.set(t("This rule already has a mapping for that."));
+            return self.warn(t("This rule already has a mapping for that."));
+        }
+        if !self.is_current(app) {
+            return;
         }
         app.edit(|c| save_mapping(c, self.rule, self.index, m));
         app.interface.close_editor();

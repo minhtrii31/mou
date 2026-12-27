@@ -146,7 +146,10 @@ impl Engine {
             }
             // Its release got lost. Close it before starting over.
             let verdict = self.finish(i);
-            self.post(verdict, physical, ev);
+            // A trackpad press that mou never touched is none of its business.
+            if verdict != Verdict::Pass || !self.is_trackpad(ev.device) {
+                self.post(verdict, physical, ev);
+            }
         }
         let button = match physical {
             Button::LEFT if set.swap_left_right => Button::RIGHT,
@@ -176,7 +179,8 @@ impl Engine {
             return Verdict::Drop;
         }
 
-        self.stop_flows(ev.device);
+        // Whoever clicks means what is under the pointer now, so the page has to rest.
+        self.stop_flows(None);
         self.question = None;
         self.acting = ev.device;
         if self.end_drag_lock(None) {
@@ -217,6 +221,10 @@ impl Engine {
         press.fate = Fate::Candidate;
         self.presses.push(press);
         self.gesture_down(ev, &set, button, clicks)
+    }
+
+    fn is_trackpad(&self, device: Option<DeviceId>) -> bool {
+        device.and_then(|d| self.devices.get(&d)).is_some_and(|i| i.kind == DeviceKind::Trackpad)
     }
 
     fn debounces(&self, set: &Resolved, physical: Button) -> bool {

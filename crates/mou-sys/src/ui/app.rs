@@ -3,14 +3,14 @@
 use super::{mtm, ns};
 use crate::guard::guard;
 use block2::RcBlock;
-use mou_core::text::{Lang, t};
+use mou_core::text::Lang;
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, ProtocolObject};
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSApplicationDelegate,
-    NSApplicationDidChangeScreenParametersNotification, NSApplicationTerminateReply, NSMenu, NSMenuItem,
-    NSWorkspace, NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidLaunchApplicationNotification,
+    NSApplicationDidChangeScreenParametersNotification, NSApplicationTerminateReply, NSWorkspace,
+    NSWorkspaceDidActivateApplicationNotification, NSWorkspaceDidLaunchApplicationNotification,
     NSWorkspaceDidTerminateApplicationNotification, NSWorkspaceDidWakeNotification,
     NSWorkspaceSessionDidBecomeActiveNotification, NSWorkspaceSessionDidResignActiveNotification,
     NSWorkspaceWillSleepNotification,
@@ -27,8 +27,6 @@ pub enum Event {
     Started,
     /// The user opened the app again, for example from Finder.
     Reopened,
-    /// The user chose Settings… in the menu or pressed Command-comma.
-    SettingsWanted,
     /// Last chance to clean up.
     Quitting,
     WillSleep,
@@ -91,14 +89,6 @@ define_class!(
             true
         }
     }
-
-    impl Delegate {
-        // SAFETY: the signature is the one of an action method.
-        #[unsafe(method(showSettings:))]
-        fn show_settings(&self, _: Option<&AnyObject>) {
-            self.tell(Event::SettingsWanted);
-        }
-    }
 );
 
 impl Delegate {
@@ -108,7 +98,7 @@ impl Delegate {
 }
 
 /// Keeps the observers alive.
-pub struct App {
+struct App {
     delegate: Retained<Delegate>,
 }
 
@@ -120,7 +110,6 @@ pub fn run(handler: impl Fn(Event) + 'static) {
     // SAFETY: NSObject's `init` has this signature.
     let delegate: Retained<Delegate> = unsafe { msg_send![super(d), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    translate_menu();
     let a = App { delegate };
     a.observe();
     app.run();
@@ -165,11 +154,6 @@ impl App {
     }
 }
 
-/// Builds the main menu, at the start and when the language changes.
-pub fn translate_menu() {
-    NSApplication::sharedApplication(mtm()).setMainMenu(Some(&main_menu()));
-}
-
 /// The first of the user's languages that mou speaks. macOS can also have one for this app alone.
 pub fn system_language() -> Lang {
     let list = objc2_foundation::NSLocale::preferredLanguages();
@@ -197,62 +181,29 @@ fn spoken(code: &str) -> Option<Lang> {
     }
 }
 
-/// Without these entries, Command-C and similar shortcuts would not work in text fields.
-fn main_menu() -> Retained<NSMenu> {
-    let bar = NSMenu::new(mtm());
-    let entry = |title: &str, action, key: &str| {
-        // SAFETY: standard actions of the responder chain.
-        unsafe {
-            NSMenuItem::initWithTitle_action_keyEquivalent(
-                NSMenuItem::alloc(mtm()),
-                &ns(title),
-                action,
-                &ns(key),
-            )
-        }
-    };
-    let line = || NSMenuItem::separatorItem(mtm());
-    let menus = [
-        (
-            "mou",
-            vec![
-                entry(t("About mou"), Some(sel!(orderFrontStandardAboutPanel:)), ""),
-                line(),
-                entry(t("Settings…"), Some(sel!(showSettings:)), ","),
-                line(),
-                entry(t("Hide mou"), Some(sel!(hide:)), "h"),
-                line(),
-                entry(t("Quit mou"), Some(sel!(terminate:)), "q"),
-            ],
-        ),
-        (
-            t("menu|Edit"),
-            vec![
-                entry(t("Undo"), Some(sel!(undo:)), "z"),
-                entry(t("Redo"), Some(sel!(redo:)), "Z"),
-                line(),
-                entry(t("Cut"), Some(sel!(cut:)), "x"),
-                entry(t("Copy"), Some(sel!(copy:)), "c"),
-                entry(t("Paste"), Some(sel!(paste:)), "v"),
-                entry(t("Select All"), Some(sel!(selectAll:)), "a"),
-            ],
-        ),
-        (
-            t("menu|Window"),
-            vec![
-                entry(t("Minimize"), Some(sel!(performMiniaturize:)), "m"),
-                entry(t("Close"), Some(sel!(performClose:)), "w"),
-            ],
-        ),
-    ];
-    for (title, items) in menus {
-        let holder = NSMenuItem::new(mtm());
-        let menu = NSMenu::initWithTitle(NSMenu::alloc(mtm()), &ns(title));
-        items.iter().for_each(|i| menu.addItem(i));
-        holder.setSubmenu(Some(&menu));
-        bar.addItem(&holder);
+const fn code(name: [u8; 4]) -> u32 {
+    u32::from_be_bytes(name)
+}
+
+/// Whether macOS has opened the app because the user logged in, and not the user. Only right while the app starts.
+pub fn opened_at_login() -> bool {
+    use objc2_foundation::NSAppleEventManager;
+    const OPEN: u32 = code(*b"oapp");
+    const PROPERTY: u32 = code(*b"prdt");
+    const LOGIN_ITEM: u32 = code(*b"lgit");
+    let said = NSAppleEventManager::sharedAppleEventManager().currentAppleEvent().is_some_and(|e| {
+        // SAFETY: both methods have these signatures; the codes are 32 bits wide.
+        let (id, why): (u32, Option<Retained<objc2_foundation::NSAppleEventDescriptor>>) =
+            unsafe { (msg_send![&*e, eventID], msg_send![&*e, paramDescriptorForKeyword: PROPERTY]) };
+        id == OPEN && why.is_some_and(|d| d.enumCodeValue() == LOGIN_ITEM)
+    });
+    // The Dock starts with the session. Right after it, nobody has opened anything by hand yet.
+    said || {
+        let dock = objc2_app_kit::NSRunningApplication::runningApplicationsWithBundleIdentifier(&ns(
+            "com.apple.dock",
+        ));
+        dock.firstObject().and_then(|d| d.launchDate()).is_some_and(|d| -d.timeIntervalSinceNow() < 45.0)
     }
-    bar
 }
 
 /// Runs a closure on the main thread, soon. Can be called from every thread.
@@ -277,5 +228,10 @@ pub fn reveal(path: &std::path::Path) {
 }
 
 pub fn animation_allowed() -> bool {
-    !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
+    !NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion() && !super::pretends("still")
+}
+
+/// The user wants colors that stand out from each other.
+pub fn strong_contrast() -> bool {
+    NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast() || super::pretends("strong")
 }

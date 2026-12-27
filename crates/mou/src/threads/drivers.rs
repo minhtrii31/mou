@@ -285,8 +285,9 @@ pub fn find_mice<T: Transport>(
 pub enum Message {
     /// All connected mice, with what the rules want from each.
     Devices(Vec<(DeviceId, DeviceInfo, Wanted)>),
-    /// Restore everything and let go of the devices. The answer names what could not be restored.
-    Release(Sender<Vec<String>>),
+    /// Restore everything and let go of the devices. The answer names what could not be restored; without anyone waiting
+    /// for it, that becomes news.
+    Release(Option<Sender<Vec<String>>>),
     Stop,
 }
 
@@ -303,10 +304,10 @@ impl Drivers {
         }
     }
 
-    /// Restores all devices and waits for that.
+    /// Restores all devices and waits for that. A device can take seconds to answer, so only when mou ends.
     pub fn release(&self) -> Vec<String> {
         let (tx, rx) = channel();
-        self.send(Message::Release(tx));
+        self.send(Message::Release(Some(tx)));
         rx.recv_timeout(std::time::Duration::from_secs(5))
             .unwrap_or_else(|_| vec![t("the device did not answer").into()])
     }
@@ -315,7 +316,7 @@ impl Drivers {
 pub fn start(journal: PathBuf, tell: Tell, events: Events) -> Drivers {
     let (ready_tx, ready_rx) = channel();
     std::thread::Builder::new()
-        .name("mou.hidpp".into())
+        .name("mou.drivers".into())
         .spawn(move || {
             let (tx, rx) = channel();
             let woken = Rc::new(RefCell::new(()));
@@ -381,7 +382,11 @@ impl Manager {
                     self.forward(&d.devices, s);
                 }
                 // Devices that this run never opened may still be in the journal.
-                let _ = tx.send(undo::restore_hardware(&mut journal).remaining);
+                let left = undo::restore_hardware(&mut journal).remaining;
+                match tx {
+                    Some(tx) => drop(tx.send(left)),
+                    None => left.into_iter().for_each(|l| (self.tell)(News::Problem(l))),
+                }
                 self.show();
             }
             Message::Stop => {}

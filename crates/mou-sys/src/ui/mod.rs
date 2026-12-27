@@ -11,26 +11,30 @@ mod layout;
 mod menu;
 mod shell;
 mod table;
+mod tabs;
 mod window;
 
 pub use app::{
-    App, Event, animation_allowed, macos_language, on_main, open_url, quit, reveal, run, system_language,
-    translate_menu,
+    Event, animation_allowed, macos_language, on_main, open_url, opened_at_login, quit, reveal, run,
+    strong_contrast, system_language,
 };
 pub use canvas::{Canvas, Ink, Painter, Shape, Touch, Type};
 pub use controls::{
-    Button, Checkbox, Label, Popup, Recorder, Segments, Slider, Style, Switch, Symbol, TextArea, TextField,
-    Tile, app_icon, disclosure, image, pretty,
+    Button, Checkbox, Disclosure, Label, Popup, Recorder, Segments, Slider, Spinner, Style, Switch, Symbol,
+    TextArea, TextField, Tokens, app_icon, mark, pretty, use_icon,
 };
+#[cfg(debug_assertions)]
+pub use dialog::picture_next;
 pub use dialog::{Answer, alert, choose_any, choose_file, choose_save, copy_text};
 pub use layout::{
-    Align, Holder, card, column, equal_row, line, live_line, padded, row, scroller, section, sections,
-    spacer, wide,
+    Align, Holder, card, centered, column, empty, equal_row, group, line, line_from, live_line, padded, row,
+    scroller, section, section_with, sections, spacer, warning, wide,
 };
-pub use menu::{Item, StatusMenu, close_menu, open_menu};
-pub use shell::{Shell, Tool, ToolKind, badge};
-pub use table::{List, Row};
-pub use window::{Mark, Tab, Window};
+pub use menu::{Item, Menu, MenuButton, Standard, StatusMenu, open_menu, set_main_menu};
+pub use shell::{Shell, Tool, ToolKind};
+pub use table::{List, Row, Sign};
+pub use tabs::Tabs;
+pub use window::{Mark, Place, Tab, Window};
 
 use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject};
@@ -45,11 +49,26 @@ pub(crate) fn mtm() -> MainThreadMarker {
     MainThreadMarker::new().expect("the interface runs on the main thread")
 }
 
+/// Lets pictures show what only the user may switch on for the whole Mac: `active`, `still`, `strong`.
+#[cfg(debug_assertions)]
+pub(crate) fn pretends(what: &str) -> bool {
+    std::env::var("MOU_PRETEND").is_ok_and(|v| v.split(',').any(|x| x == what))
+}
+
+#[cfg(not(debug_assertions))]
+pub(crate) const fn pretends(_: &str) -> bool {
+    false
+}
+
 /// Anything that can be placed in a window.
 #[derive(Clone)]
 pub struct View(pub(crate) Retained<NSView>);
 
 impl View {
+    pub fn is_hidden(&self) -> bool {
+        self.0.isHidden()
+    }
+
     /// Shows or hides the view. In an open window, the views around it make room with a short movement.
     pub fn set_hidden(&self, hidden: bool) {
         if self.0.isHidden() == hidden {
@@ -67,6 +86,41 @@ impl View {
             root.layoutSubtreeIfNeeded();
         });
         NSAnimationContext::runAnimationGroup(&changes);
+    }
+
+    /// New content fades in, so that the eye notices the change.
+    pub(crate) fn appear(&self) {
+        use objc2_quartz_core::{CABasicAnimation, CAMediaTiming, CAPropertyAnimation};
+        if !animation_allowed() {
+            return;
+        }
+        self.0.setWantsLayer(true);
+        let Some(layer) = self.0.layer() else { return };
+        let a = CABasicAnimation::animationWithKeyPath(Some(&ns("opacity")));
+        let _: &CAPropertyAnimation = &a;
+        // SAFETY: numbers are valid values for this key.
+        unsafe {
+            a.setFromValue(Some(&objc2_foundation::NSNumber::new_f64(0.0)));
+            a.setToValue(Some(&objc2_foundation::NSNumber::new_f64(1.0)));
+        }
+        a.setDuration(0.2);
+        layer.addAnimation_forKey(&a, Some(&ns("appear")));
+    }
+
+    /// Switches all controls inside on or off. Lists stay on, because they only choose what is shown.
+    pub fn set_all_enabled(&self, on: bool) {
+        fn walk(v: &NSView, on: bool) {
+            use objc2_app_kit::{NSScroller, NSTableView, NSTextField};
+            if v.downcast_ref::<NSTableView>().is_some() || v.downcast_ref::<NSScroller>().is_some() {
+                return;
+            }
+            let label = v.downcast_ref::<NSTextField>().is_some_and(|f| !f.isEditable());
+            if let Some(c) = v.downcast_ref::<NSControl>().filter(|_| !label) {
+                c.setEnabled(on);
+            }
+            v.subviews().iter().for_each(|s| walk(&s, on));
+        }
+        walk(&self.0, on);
     }
 
     /// What VoiceOver says for it.
@@ -165,6 +219,20 @@ pub(crate) fn attach(owner: &AnyObject, value: &AnyObject) {
             std::ptr::from_ref(value).cast_mut(),
             objc2::ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
         );
+    }
+}
+
+/// Reports a text that is still being typed. A button does not take the keyboard away from a text field, so without this the
+/// text would arrive only after whatever the button does, when it may belong to something else. This can show all values anew,
+/// so a control that calls it has to read its own value before and set it again after.
+pub(crate) fn commit_typing(w: Option<Retained<objc2_app_kit::NSWindow>>) {
+    let Some(w) = w else { return };
+    let typing = w
+        .firstResponder()
+        .and_then(|r| r.downcast::<objc2_app_kit::NSTextView>().ok())
+        .is_some_and(|t| t.isFieldEditor());
+    if typing {
+        w.makeFirstResponder(None);
     }
 }
 

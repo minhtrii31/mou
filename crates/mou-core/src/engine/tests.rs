@@ -708,6 +708,161 @@ fn a_click_or_another_window_stops_the_glide() {
     assert!(!s.e.needs_frames());
 }
 
+/// A slow notch as macOS reports it: one whole line, but only a tenth of it in the exact value.
+const SLOW: AxisDelta = AxisDelta { notches: 1.0, lines: 0.1, whole: 1.0, points: 1.0 };
+
+fn vertical(d: AxisDelta) -> Kind {
+    Kind::Wheel(WheelInput { vertical: d, ..Default::default() })
+}
+
+fn sideways(d: AxisDelta) -> Kind {
+    Kind::Wheel(WheelInput { horizontal: d, ..Default::default() })
+}
+
+/// The pixels (vertical, horizontal) of everything that is still to come, with the phases.
+fn glide(s: &mut Sim) -> ((i64, i64), Vec<(bool, Phase)>) {
+    let (mut sum, mut phases) = ((0, 0), vec![]);
+    for _ in 0..500 {
+        s.t += 8 * MS;
+        s.e.on_frame(s.t);
+        let mut fx = vec![];
+        s.e.take_effects(&mut fx);
+        for f in fx {
+            let Effect::Scroll(o) = f else { panic!("{f:?}") };
+            sum = (sum.0 + o.vertical.points, sum.1 + o.horizontal.points);
+            phases.extend(o.phase.map(|p| (o.momentum, p)));
+        }
+    }
+    assert!(!s.e.needs_frames());
+    phases.dedup();
+    (sum, phases)
+}
+
+#[test]
+fn turning_the_wheel_sideways_ends_the_glide_of_the_other_axis() {
+    const V: &str = "scroll.vertical.smooth = \"smooth\"";
+    const H: &str = "scroll.horizontal.smooth = \"smooth\"";
+    let wheel = |s: &mut Sim, k: Kind| {
+        s.t += 25 * MS;
+        s.send(k);
+    };
+    for (first, second) in [(vertical as fn(_) -> _, sideways as fn(_) -> _), (sideways, vertical)] {
+        let mut s = Sim::mapped(&format!("{V}\n{H}"));
+        (0..4).for_each(|_| wheel(&mut s, first(notch(3.0, 0.0).vertical)));
+        s.frames(3);
+        wheel(&mut s, second(SLOW));
+        s.log.clear();
+        let ((v, h), phases) = glide(&mut s);
+        let (old, new) = if first(SLOW) == vertical(SLOW) { (v, h) } else { (h, v) };
+        assert!(old == 0 && new > 50, "{old} {new}");
+        assert_eq!(phases.last(), Some(&(true, Phase::Ended)));
+    }
+    // The other axis does not have to be smooth for that, and apps hear of the end.
+    let mut s = Sim::mapped(V);
+    wheel(&mut s, vertical(SLOW));
+    s.frames(3);
+    s.t += 25 * MS;
+    assert_eq!(s.send(sideways(SLOW)), Verdict::Pass);
+    assert_eq!(s.take().split(' ').rev().take(3).collect::<Vec<_>>(), ["0", "0", "scroll"]);
+    assert_eq!(glide(&mut s), ((0, 0), vec![]));
+    // A wheel that reports both at once moves both.
+    let mut s = Sim::mapped(&format!("{V}\n{H}"));
+    wheel(&mut s, Kind::Wheel(notch(2.0, 2.0)));
+    let ((v, h), _) = glide(&mut s);
+    assert!(v > 50 && v == h);
+}
+
+/// AppKit turns the wheel sideways while Shift is down, but not if an event counts in pixels. mou has to do it then.
+#[test]
+fn shift_scrolls_sideways_in_every_way_of_scrolling() {
+    let mut s = Sim::mapped("scroll.vertical = { smooth = \"ease-in-out\", reverse = true }");
+    s.mods = Mods::SHIFT;
+    assert_eq!(s.send(vertical(SLOW)), Verdict::Drop);
+    let ((v, h), _) = glide(&mut s);
+    assert!(v == 0 && h < -50, "{v} {h}");
+    let out = |rule: &str, mods: Mods, kind: Kind| {
+        let mut s = Sim::mapped(rule);
+        s.mods = mods;
+        match s.send(kind) {
+            Verdict::Scroll(o) => (o.vertical.points, o.horizontal.points),
+            v => panic!("{v:?}"),
+        }
+    };
+    let pixels = "scroll.vertical.distance = \"60px\"";
+    assert_eq!(out(pixels, Mods::SHIFT, vertical(SLOW)), (0, 60));
+    assert_eq!(out(pixels, Mods::SHIFT.with(Mods::CMD), vertical(SLOW)), (0, 60));
+    assert_eq!(out(pixels, Mods::CMD, vertical(SLOW)), (60, 0));
+    // Lines stay as they are, or AppKit would have nothing to turn.
+    assert_eq!(out("scroll.vertical.distance = \"3 lines\"", Mods::SHIFT, vertical(SLOW)), (30, 0));
+    // Shift has another job here, or none.
+    for job in ["ignore", "speed 1"] {
+        let rule = format!("{pixels}\nscroll.modifiers.shift = \"{job}\"");
+        assert_eq!(out(&rule, Mods::SHIFT, vertical(SLOW)), (60, 0));
+    }
+    // AppKit leaves events in pixels alone, and so does mou.
+    let Kind::Wheel(w) = vertical(AxisDelta { points: 32.0, ..Default::default() }) else { panic!() };
+    let precise = Kind::Wheel(WheelInput { continuous: true, ..w });
+    assert_eq!(out(pixels, Mods::SHIFT, precise), (60, 0));
+}
+
+#[test]
+fn smooth_scrolling_uses_what_there_is_when_whole_lines_are_missing() {
+    let far = |d: AxisDelta| {
+        let mut s = Sim::mapped("scroll.vertical.smooth = \"ease-in-out\"");
+        s.send(vertical(d));
+        glide(&mut s).0.0
+    };
+    let one = far(SLOW);
+    assert_eq!(far(AxisDelta { whole: 0.0, ..SLOW }), one);
+    assert_eq!(far(AxisDelta { lines: -1.0, ..Default::default() }), -one);
+    assert_eq!(far(AxisDelta { points: 10.0, ..Default::default() }), one);
+}
+
+#[test]
+fn small_steps_of_a_fine_wheel_do_not_race() {
+    // Eight steps for a notch. macOS takes each for a whole notch and accelerates it when many come.
+    let step = |macos: f64, raw: f64| {
+        AxisDelta { notches: raw, lines: macos, whole: macos, points: macos * 10.0 }.in_steps(8.0)
+    };
+    assert_eq!(step(14.0, 1.0).whole, 1.0 / 8.0);
+    assert_eq!(step(14.0, 1.0).lines, 14.0 / 8.0);
+    assert_eq!(step(-14.0, -1.0).whole, -1.0 / 8.0);
+    // Several steps in one event are a fast turn, and never count less than what the wheel said.
+    assert!(step(16.0, 8.0).whole > 1.5 && step(1.0, 8.0).whole == 1.0);
+    // Without a word from the hardware, macOS is all there is.
+    assert_eq!(step(3.0, 0.0).whole, 3.0 / 8.0);
+    let far = |macos: f64, steps: u64| {
+        let mut s = Sim::mapped("scroll.vertical.smooth = \"ease-in-out\"");
+        let d = if steps == 1 { notch(1.0, 0.0).vertical } else { step(macos, 1.0) };
+        let mut sum = 0;
+        for i in 0..5 * steps {
+            s.t = SEC + i * 100 * MS / steps;
+            s.send(vertical(d));
+            if i % (steps / 8).max(1) == 0 {
+                s.e.on_frame(s.t);
+                s.drain();
+            }
+        }
+        sum += s.scrolled();
+        sum + glide(&mut s).0.0
+    };
+    let plain = far(1.0, 1);
+    for macos in [1.0, 3.0, 14.0] {
+        let fine = far(macos, 8);
+        assert!(fine < plain * 2 && fine * 2 > plain, "{fine} instead of {plain}");
+    }
+}
+
+#[test]
+fn a_slow_notch_keeps_its_whole_line() {
+    let mut s = Sim::mapped("scroll.vertical.reverse = true");
+    for _ in 0..3 {
+        let Verdict::Scroll(o) = s.send(vertical(SLOW)) else { panic!() };
+        assert_eq!((o.vertical.lines, o.vertical.points, o.vertical.exact), (-1, -1, -0.1));
+        s.t += 300 * MS;
+    }
+}
+
 #[test]
 fn modifier_keys_change_the_wheel() {
     let mut s = Sim::mapped(
@@ -1644,4 +1799,210 @@ fn trackpad_clicks_neither_join_nor_cancel_a_mouse_chord() {
         assert_eq!(s.take(), "+right -right +a -a", "{a}+{b}");
         assert!(s.e.presses.is_empty());
     }
+}
+
+// ---- the trackpad next to a mouse ----
+
+/// Two fingers that move on the trackpad, or what macOS adds after they have left it.
+fn two_fingers(v: f64, fingers: bool) -> Kind {
+    Kind::Wheel(WheelInput { continuous: true, gesture: true, fingers, ..notch(v, 0.0) })
+}
+
+#[test]
+fn fingers_on_the_trackpad_end_what_the_mouse_wheel_started() {
+    let mice = |more: &str| Sim::new(&format!("[[rule]]\nwhen.device = {{ kind = \"mouse\" }}\n{more}"));
+    for elastic in [true, false] {
+        for sender in [Some(PAD), None] {
+            let mut s = mice(&format!("scroll = {{ vertical.smooth = \"smooth\", elastic = {elastic} }}"));
+            s.wheel(3.0);
+            s.frames(5);
+            assert!(s.e.needs_frames());
+            s.take();
+            s.device = sender;
+            assert_eq!(s.send(two_fingers(1.0, true)), Verdict::Pass);
+            // At most the end of the glide, and nothing that scrolls.
+            assert_eq!(s.take(), if elastic { "scroll 0 0" } else { "" });
+            assert!(!s.e.needs_frames());
+            s.frames(50);
+            assert_eq!(s.take(), "");
+        }
+    }
+    // What is left of an earlier swipe must not take the page from the wheel.
+    let mut s = mice("scroll.vertical.smooth = \"smooth\"");
+    s.wheel(3.0);
+    s.device = Some(PAD);
+    assert_eq!(s.send(two_fingers(1.0, false)), Verdict::Pass);
+    assert!(s.e.needs_frames());
+
+    let mut s = mice("scroll.modifiers.ctrl = \"pinch\"");
+    s.mods = Mods::CTRL;
+    s.wheel(1.0);
+    s.mods = Mods::NONE;
+    s.device = Some(PAD);
+    assert_eq!(s.send(two_fingers(1.0, true)), Verdict::Pass);
+    assert!(s.take().ends_with("pinch Ended 0.00"));
+
+    let mut s = mice("buttons.auto-scroll = { enabled = true, mode = \"toggle\", spare-links = false }");
+    s.click("middle");
+    assert!(s.e.needs_frames());
+    s.take();
+    s.device = Some(PAD);
+    assert_eq!(s.send(two_fingers(1.0, true)), Verdict::Pass);
+    assert_eq!(s.take(), "mark false");
+}
+
+#[test]
+fn a_trackpad_click_stops_the_glide_of_the_mouse() {
+    let mut s = Sim::new(
+        "[[rule]]\nwhen.device = { kind = \"mouse\" }\nscroll = { vertical.smooth = \"smooth\", elastic = false }",
+    );
+    s.wheel(3.0);
+    s.frames(5);
+    s.take();
+    s.device = Some(PAD);
+    assert_eq!(s.press("left"), Verdict::Pass);
+    assert!(!s.e.needs_frames());
+    s.release("left");
+    assert_eq!(s.take(), "+left -left");
+}
+
+#[test]
+fn a_trackpad_press_whose_release_was_missed_adds_nothing() {
+    let mut s = Sim::new("[[rule]]\nwhen.device = { kind = \"mouse\" }\nbuttons.swap-left-right = true");
+    s.device = Some(PAD);
+    s.press("left");
+    // The app got the release, but mou did not see it.
+    s.hold("left", -1);
+    s.take();
+    s.press("left");
+    s.release("left");
+    assert_eq!(s.take(), "+left -left");
+}
+
+#[test]
+fn mou_is_only_needed_while_a_rule_can_apply() {
+    let mut s = Sim::new("[[rule]]\nwhen.device = { kind = \"mouse\" }\nscroll.vertical.reverse = true");
+    assert!(s.e.is_needed());
+    s.e.device_removed(s.t, MOUSE);
+    assert!(!s.e.is_needed());
+    let needed = |s: &mut Sim, rule: &str| {
+        s.e.set_config(Arc::new(parse(rule).unwrap()));
+        s.e.is_needed()
+    };
+    assert!(needed(&mut s, "[[rule]]\nwhen.app = \"com.apple.Safari\"\nscroll.vertical.reverse = true"));
+    assert!(!needed(&mut s, "[[rule]]\nenabled = false\nscroll.vertical.reverse = true"));
+    assert!(needed(&mut s, "[[rule]]\nwhen.device = { kind = \"trackpad\" }\nscroll.vertical.speed = 2.0"));
+    assert!(needed(&mut s, "[[rule]]\nwhen.device = { product = 2 }\nscroll.vertical.speed = 2.0"));
+    assert!(!needed(&mut s, "[[rule]]\nwhen.device = { product = 9 }\nscroll.vertical.speed = 2.0"));
+    s.e.device_added(OTHER, info(DeviceKind::Mouse, 3));
+    assert!(s.e.is_needed());
+}
+
+/// Every setting there is, for mice only, and random input from both. The trackpad must not notice any of it.
+#[test]
+fn no_mouse_setting_ever_changes_a_trackpad_event() {
+    let mice = "[[rule]]\nwhen.device = { kind = \"mouse\" }\n";
+    let configs: Vec<Arc<Config>> = [
+        format!(
+            "{mice}scroll = {{ vertical = {{ reverse = true, smooth = \"smooth\" }}, horizontal = {{ reverse = true, smooth = \"smooth\" }} }}\n\
+             buttons = {{ swap-left-right = true, debounce-ms = 30, back-forward = \"both\" }}"
+        ),
+        format!(
+            "{mice}scroll = {{ vertical = {{ distance = \"3 lines\", speed = 3.0, acceleration = 2.0 }}, modifiers = {{ shift = \"switch-axis\", cmd = \"zoom\", ctrl = \"pinch\", option = \"speed 4\" }} }}\n\
+             buttons = {{ debounce-ms = 40, debounce-mode = \"steady\" }}"
+        ),
+        format!("{mice}pointer.move-to-scroll = \"always\""),
+        format!(
+            "{mice}pointer.move-to-scroll = \"forward\"\nbuttons.swipe-locks-pointer = true\n{}{}{}{}{}",
+            map("back", "click = \"key cmd+w\"\nlong = \"mute\"\nswipe-left = \"mute\""),
+            map("left+right", "press = \"key a\"\nrepeat = true"),
+            map("cmd+left", "press = \"button right\""),
+            map("hold right > wheel-up", "action = \"next-app\""),
+            map("middle", "drag = \"spaces\""),
+        ),
+        format!(
+            "{mice}{}{}{}{}",
+            map("shift+left", "click = \"mute\"\nlong = \"copy\""),
+            map("right", "press = \"slow-pointer\""),
+            map("shift+wheel-up", "action = \"volume-up\""),
+            map("wheel-down", "action = \"next-app\""),
+        ),
+    ]
+    .iter()
+    .map(|c| Arc::new(parse(c).unwrap()))
+    .collect();
+    let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+    let mut random = move |n: u64| {
+        seed ^= seed << 13;
+        seed ^= seed >> 7;
+        seed ^= seed << 17;
+        (seed >> 11) % n
+    };
+    const NAMES: [&str; 5] = ["left", "right", "middle", "back", "forward"];
+    let mut checked = 0;
+    for round in 0..2000 {
+        let mut s = Sim::new("");
+        s.e.set_config(configs[random(5) as usize].clone());
+        let mut mouse: Vec<&str> = vec![];
+        let mut pad: Vec<&str> = vec![];
+        for _ in 0..80 {
+            s.mods = Mods([0, 0, 1, 2, 4, 8][random(6) as usize]);
+            let (dx, dy) = (random(60) as f64 - 30.0, random(60) as f64 - 30.0);
+            if random(2) == 0 {
+                s.device = Some(MOUSE);
+                let b = NAMES[random(5) as usize];
+                match random(5) {
+                    0 if !mouse.contains(&b) => {
+                        s.press(b);
+                        mouse.push(b);
+                    }
+                    1 if !mouse.is_empty() => {
+                        let b = mouse.swap_remove(random(mouse.len() as u64) as usize);
+                        s.release(b);
+                    }
+                    2 => drop(s.moves(dx, dy, mouse.first().copied())),
+                    3 => drop(s.wheel(random(9) as f64 - 4.0)),
+                    4 => s.e.set_config(configs[random(5) as usize].clone()),
+                    _ => {}
+                }
+            } else {
+                // Without a button of the mouse, not even a missing sender may matter.
+                s.device = if mouse.is_empty() && random(4) == 0 { None } else { Some(PAD) };
+                s.e.on_timer(s.t);
+                s.drain();
+                s.log.clear();
+                let b = NAMES[random(2) as usize];
+                let verdict = match random(5) {
+                    0 if !pad.contains(&b) => {
+                        pad.push(b);
+                        s.send(Kind::Down { button: b.parse().unwrap(), clicks: 1 + random(3) as u8 })
+                    }
+                    1 if !pad.is_empty() => {
+                        let b = pad.swap_remove(random(pad.len() as u64) as usize);
+                        // A press has to be released by the hand that made it.
+                        s.device = Some(PAD);
+                        s.send(Kind::Up { button: b.parse().unwrap() })
+                    }
+                    2 => {
+                        s.device = Some(PAD);
+                        let ev = Kind::Move { dx, dy, drag: pad.first().map(|b| b.parse().unwrap()) };
+                        s.send(ev)
+                    }
+                    3 => s.send(two_fingers(dy, true)),
+                    4 => s.send(two_fingers(dy, false)),
+                    _ => continue,
+                };
+                assert_eq!(verdict, Verdict::Pass, "round {round}: {:?}", s.log);
+                // Only the end of something that the mouse had started.
+                let quiet = |l: &String| l == "scroll 0 0" || l.starts_with("pinch ");
+                assert!(s.log.iter().all(quiet), "round {round}: {:?}", s.log);
+                checked += 1;
+            }
+            s.wait(random(40));
+            if random(2) == 0 {
+                s.frames(2);
+            }
+        }
+    }
+    assert!(checked > 50_000, "{checked}");
 }

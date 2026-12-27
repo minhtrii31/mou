@@ -1,61 +1,56 @@
 //! A view that draws a picture with a closure, can move it for a while, and reports the pointer.
 
-use super::{View, animation_allowed, mtm, ns};
+use super::{Style, View, animation_allowed, mtm, ns, strong_contrast};
 use crate::guard::guard;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
-use objc2::{AnyThread, DefinedClass, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{AnyThread, DefinedClass, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSAppearanceCustomization, NSAppearanceNameAqua, NSAppearanceNameDarkAqua,
-    NSAttributedStringNSStringDrawing, NSBezierPath, NSColor, NSEvent, NSFont, NSFontAttributeName,
-    NSForegroundColorAttributeName, NSGradient, NSGraphicsContext, NSLineCapStyle, NSLineJoinStyle, NSShadow,
-    NSTrackingArea, NSTrackingAreaOptions, NSView, NSWorkspace,
+    NSAccessibility, NSAttributedStringNSStringDrawing, NSBezierPath, NSColor, NSColorSpace, NSEvent,
+    NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext, NSImage, NSLineCapStyle,
+    NSLineJoinStyle, NSTrackingArea, NSTrackingAreaOptions, NSView,
 };
+use objc2_core_graphics::CGContext;
 use objc2_foundation::{
-    NSAffineTransform, NSArray, NSAttributedString, NSDictionary, NSObjectProtocol, NSPoint, NSRect, NSSize,
+    NSAffineTransform, NSAttributedString, NSDictionary, NSEdgeInsets, NSObjectProtocol, NSPoint, NSRect,
+    NSSize,
 };
 use objc2_quartz_core::{CACurrentMediaTime, CADisplayLink};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-/// A color. The named ones follow light and dark mode and the contrast settings.
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// A color of the system. All of them follow light and dark mode, the accent color, and the contrast settings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Ink {
-    /// Red, green, blue, and opacity from 0 to 1.
-    Rgb(f64, f64, f64, f64),
     Text,
     Secondary,
     Tertiary,
     Separator,
+    /// The ground of a card.
+    Card,
+    /// Behind text and lists.
     Background,
     /// The accent color of the user.
     Accent,
+    /// Something needs attention.
+    Warning,
+    /// The knob of a switch, white in light and dark mode.
+    Knob,
 }
 
 impl Ink {
-    /// `0xRRGGBB`
-    pub const fn hex(v: u32) -> Self {
-        let part = [(v >> 16) & 0xFF, (v >> 8) & 0xFF, v & 0xFF];
-        Self::Rgb(part[0] as f64 / 255.0, part[1] as f64 / 255.0, part[2] as f64 / 255.0, 1.0)
-    }
-
-    #[must_use]
-    pub const fn faded(self, by: f64) -> Self {
-        match self {
-            Self::Rgb(r, g, b, a) => Self::Rgb(r, g, b, a * by),
-            other => other,
-        }
-    }
-
     pub(super) fn color(self) -> Retained<NSColor> {
         match self {
-            Self::Rgb(r, g, b, a) => NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, a),
             Self::Text => NSColor::labelColor(),
             Self::Secondary => NSColor::secondaryLabelColor(),
             Self::Tertiary => NSColor::tertiaryLabelColor(),
             Self::Separator => NSColor::separatorColor(),
+            Self::Card => NSColor::quaternarySystemFillColor(),
             Self::Background => NSColor::textBackgroundColor(),
+            Self::Accent if super::pretends("purple") => NSColor::systemPurpleColor(),
             Self::Accent => NSColor::controlAccentColor(),
+            Self::Warning => NSColor::systemOrangeColor(),
+            Self::Knob => NSColor::whiteColor(),
         }
     }
 }
@@ -119,6 +114,13 @@ impl Shape {
         self
     }
 
+    /// Both outlines as one, which is faster to draw than many.
+    #[must_use]
+    pub fn and(self, other: &Self) -> Self {
+        self.0.appendBezierPath(&other.0);
+        self
+    }
+
     #[must_use]
     pub fn close(self) -> Self {
         self.0.closePath();
@@ -129,9 +131,7 @@ impl Shape {
 /// How a text is set.
 #[derive(Clone, Copy, Debug)]
 pub struct Type {
-    pub size: f64,
-    /// −1 is thin, 0 regular, 0.3 semibold, 0.4 bold.
-    pub weight: f64,
+    pub style: Style,
     pub ink: Ink,
     /// 0 starts at the point, 0.5 is centered on it, 1 ends there.
     pub anchor: f64,
@@ -139,7 +139,7 @@ pub struct Type {
 
 impl Type {
     pub const fn small(ink: Ink) -> Self {
-        Self { size: 11.0, weight: 0.0, ink, anchor: 0.0 }
+        Self { style: Style::Note, ink, anchor: 0.0 }
     }
 
     #[must_use]
@@ -148,11 +148,20 @@ impl Type {
     }
 }
 
+/// A system color can already be partly transparent, so its opacity is multiplied and not replaced.
+fn faded(ink: Ink, share: f64) -> Retained<NSColor> {
+    let c = ink.color();
+    if share >= 1.0 {
+        return c;
+    }
+    c.colorUsingColorSpace(&NSColorSpace::sRGBColorSpace())
+        .map_or(c, |c| c.colorWithAlphaComponent(c.alphaComponent() * share.max(0.0)))
+}
+
 /// Draws one frame.
 pub struct Painter {
     pub width: f64,
     pub height: f64,
-    pub dark: bool,
     /// The user wants more contrast.
     pub strong: bool,
     /// Seconds since the movement started. Without a movement it is infinite: the picture shows the end.
@@ -161,28 +170,48 @@ pub struct Painter {
 
 impl Painter {
     pub fn fill(&self, s: &Shape, ink: Ink) {
-        ink.color().setFill();
+        self.fill_faded(s, ink, 1.0);
+    }
+
+    /// `share` is how much of the color's own opacity is left.
+    pub fn fill_faded(&self, s: &Shape, ink: Ink, share: f64) {
+        faded(ink, share).setFill();
         s.0.fill();
     }
 
     pub fn stroke(&self, s: &Shape, ink: Ink, width: f64) {
-        ink.color().setStroke();
+        self.stroke_faded(s, ink, width, 1.0);
+    }
+
+    pub fn stroke_faded(&self, s: &Shape, ink: Ink, width: f64, share: f64) {
+        faded(ink, share).setStroke();
         s.0.setLineWidth(width);
         s.0.stroke();
     }
 
-    /// Fills from the top to the bottom.
-    pub fn gradient(&self, s: &Shape, top: Ink, bottom: Ink) {
-        self.gradient_at(s, top, bottom, 90.0);
+    /// Circles in one color, each with its middle, its radius, and how much of the color is left.
+    pub fn dots(&self, ink: Ink, all: impl IntoIterator<Item = (f64, f64, f64, f64)>) {
+        // Changing the opacity of the canvas is much faster than looking up the color again for each.
+        faded(ink, 1.0).setFill();
+        for (x, y, radius, share) in all {
+            Self::through(share, || Shape::circle(x, y, radius).0.fill());
+        }
     }
 
-    /// Fills in a direction: 0 is from left to right, 90 from top to bottom.
-    pub fn gradient_at(&self, s: &Shape, from: Ink, to: Ink, angle: f64) {
-        let g =
-            NSGradient::initWithStartingColor_endingColor(NSGradient::alloc(), &from.color(), &to.color());
-        if let Some(g) = g {
-            g.drawInBezierPath_angle(&s.0, angle);
+    /// Everything drawn by `f` is this visible: 0 not at all, 1 as usual.
+    pub fn faint(&self, share: f64, f: impl FnOnce()) {
+        if share > 0.001 {
+            Self::through(share, f);
         }
+    }
+
+    fn through(share: f64, f: impl FnOnce()) {
+        Self::saved(|| {
+            if let Some(c) = NSGraphicsContext::currentContext() {
+                CGContext::set_alpha(Some(&c.CGContext()), share.clamp(0.0, 1.0));
+            }
+            f();
+        });
     }
 
     /// Everything drawn by `f` stays inside of the shape.
@@ -193,25 +222,11 @@ impl Painter {
         });
     }
 
-    /// Everything drawn by `f` casts a shadow.
-    pub fn shadowed(&self, down: f64, blur: f64, ink: Ink, f: impl FnOnce()) {
-        Self::saved(|| {
-            let s = NSShadow::new();
-            // Shadows ignore the direction of the view's coordinates.
-            s.setShadowOffset(NSSize::new(0.0, -down));
-            s.setShadowBlurRadius(blur);
-            s.setShadowColor(Some(&ink.color()));
-            s.set();
-            f();
-        });
-    }
-
-    /// Moves the origin to a point, then turns (in degrees) and scales what `f` draws.
-    pub fn placed(&self, x: f64, y: f64, turn: f64, scale: f64, f: impl FnOnce()) {
+    /// Moves the origin to a point and scales what `f` draws.
+    pub fn placed(&self, x: f64, y: f64, scale: f64, f: impl FnOnce()) {
         Self::saved(|| {
             let t = NSAffineTransform::new();
             t.translateXBy_yBy(x, y);
-            t.rotateByDegrees(turn);
             t.scaleBy(scale);
             // SAFETY: an AppKit category adds `concat` to NSAffineTransform; it takes and returns nothing.
             let () = unsafe { msg_send![&*t, concat] };
@@ -226,7 +241,7 @@ impl Painter {
     }
 
     fn string(text: &str, t: Type) -> Retained<NSAttributedString> {
-        let font = NSFont::systemFontOfSize_weight(t.size, t.weight);
+        let font = super::controls::font(t.style);
         let color = t.ink.color();
         // SAFETY: reads constants of the framework.
         let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
@@ -245,15 +260,33 @@ impl Painter {
         s.drawAtPoint(NSPoint::new(x - w * t.anchor, y));
     }
 
-    pub fn text_width(&self, text: &str, t: Type) -> f64 {
-        Self::string(text, t).size().width
+    /// How wide and how high a line is.
+    pub fn text_size(&self, text: &str, t: Type) -> (f64, f64) {
+        let s = Self::string(text, t).size();
+        (s.width, s.height)
     }
+}
+
+/// A small picture for a menu or a button.
+pub(super) fn picture(width: f64, height: f64, draw: impl Fn(&Painter) + 'static) -> Retained<NSImage> {
+    let draw = block2::RcBlock::new(move |_: NSRect| -> objc2::runtime::Bool {
+        guard((), || {
+            draw(&Painter { width, height, strong: strong_contrast(), time: f64::INFINITY });
+        });
+        objc2::runtime::Bool::YES
+    });
+    NSImage::imageWithSize_flipped_drawingHandler(NSSize::new(width, height), true, &draw)
 }
 
 /// What the pointer does above the picture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Touch {
-    Move(f64, f64),
+    /// Where, and when on the clock of [`Canvas::now`]. The program can be late, so its own clock would be uneven.
+    Move {
+        x: f64,
+        y: f64,
+        at: f64,
+    },
     Leave,
     /// Points to the right and down. `notched` is a wheel without finer steps.
     Scroll {
@@ -269,7 +302,7 @@ pub enum Touch {
 
 type Draw = Box<dyn Fn(&Painter)>;
 /// Says whether the picture used the event. Otherwise it goes on to the views behind.
-type OnTouch = Rc<dyn Fn(Touch) -> bool>;
+type OnTouch = Rc<dyn Fn(&Canvas, Touch) -> bool>;
 
 struct Ivars {
     draw: Draw,
@@ -278,6 +311,8 @@ struct Ivars {
     started: Cell<f64>,
     until: Cell<f64>,
     height: Cell<f64>,
+    /// Only for a picture on top of another: asked before each frame whether the one below has changed, too.
+    below: Option<Box<dyn Fn() -> bool>>,
 }
 
 define_class!(
@@ -298,6 +333,14 @@ define_class!(
             true
         }
 
+        /// What VoiceOver does with a control: the same as a click.
+        #[unsafe(method(accessibilityPerformPress))]
+        fn press(&self) -> bool {
+            let used = self.touch(Touch::Button(0, true));
+            self.touch(Touch::Button(0, false));
+            used
+        }
+
         #[unsafe(method(intrinsicContentSize))]
         fn intrinsic(&self) -> NSSize {
             NSSize::new(-1.0, self.ivars().height.get())
@@ -313,8 +356,7 @@ define_class!(
                     f64::INFINITY
                 };
                 let size = self.bounds().size;
-                let strong = NSWorkspace::sharedWorkspace().accessibilityDisplayShouldIncreaseContrast();
-                let p = Painter { width: size.width, height: size.height, dark: self.dark(), strong, time };
+                let p = Painter { width: size.width, height: size.height, strong: strong_contrast(), time };
                 (i.draw)(&p);
             });
         }
@@ -328,6 +370,20 @@ define_class!(
         fn moved(&self) {
             if self.window().is_none() {
                 self.stop();
+            } else {
+                // A movement may have been cut off when the page went away.
+                self.setNeedsDisplay(true);
+            }
+        }
+
+        #[unsafe(method_id(hitTest:))]
+        fn hit(&self, at: NSPoint) -> Option<Retained<NSView>> {
+            // The pointer goes through to the picture below.
+            if self.ivars().below.is_some() {
+                None
+            } else {
+                // SAFETY: passes the call on with the signature of NSView's method.
+                unsafe { msg_send![super(self), hitTest: at] }
             }
         }
 
@@ -336,6 +392,9 @@ define_class!(
             guard((), || {
                 for a in &self.trackingAreas() {
                     self.removeTrackingArea(&a);
+                }
+                if self.ivars().below.is_some() {
+                    return;
                 }
                 let options = NSTrackingAreaOptions::MouseEnteredAndExited
                     | NSTrackingAreaOptions::MouseMoved
@@ -422,29 +481,28 @@ define_class!(
                 self.stop();
             }
             self.setNeedsDisplay(true);
+            guard((), || {
+                let changed = self.ivars().below.as_ref().is_some_and(|f| f());
+                // SAFETY: the view below is only used during this call.
+                if let Some(v) = unsafe { self.superview() }.filter(|_| changed) {
+                    v.setNeedsDisplay(true);
+                }
+            });
         }
     }
 );
 
 impl Inner {
-    fn dark(&self) -> bool {
-        // SAFETY: reads constants of the framework.
-        let names = unsafe { [NSAppearanceNameAqua, NSAppearanceNameDarkAqua] };
-        self.effectiveAppearance()
-            .bestMatchFromAppearancesWithNames(&NSArray::from_slice(&names))
-            .is_some_and(|n| *n == *names[1])
-    }
-
     fn touch(&self, t: Touch) -> bool {
         guard(false, || {
             let f = self.ivars().on_touch.borrow().clone();
-            f.is_some_and(|f| f(t))
+            f.is_some_and(|f| f(&Canvas(self.retain()), t))
         })
     }
 
     fn pointer(&self, e: &NSEvent) {
         let p = self.convertPoint_fromView(e.locationInWindow(), None);
-        self.touch(Touch::Move(p.x, p.y));
+        self.touch(Touch::Move { x: p.x, y: p.y, at: e.timestamp().min(CACurrentMediaTime()) });
     }
 
     fn stop(&self) {
@@ -455,19 +513,40 @@ impl Inner {
     }
 }
 
+/// The picture that a view is, if it is one.
+#[cfg(debug_assertions)]
+pub(super) fn picture_in(v: &NSView) -> Option<Canvas> {
+    v.downcast_ref::<Inner>().map(|c| Canvas(c.retain()))
+}
+
 #[derive(Clone)]
 pub struct Canvas(Retained<Inner>);
 
 impl Canvas {
     /// `name` is what VoiceOver says for the picture.
     pub fn new(name: &str, height: f64, draw: impl Fn(&Painter) + 'static) -> Self {
+        Self::make(name, height, Box::new(draw), None)
+    }
+
+    /// A picture on top of this one, as large as it, for what moves. So the rest is not drawn again with each frame.
+    /// Before each frame, `changed` says whether this picture has to be drawn anew as well.
+    #[must_use]
+    pub fn moving(&self, draw: impl Fn(&Painter) + 'static, changed: impl Fn() -> bool + 'static) -> Self {
+        let top = Self::make("", self.0.ivars().height.get(), Box::new(draw), Some(Box::new(changed)));
+        let none = NSEdgeInsets { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0 };
+        super::layout::pin(&self.0, &top.0, none, true);
+        top
+    }
+
+    fn make(name: &str, height: f64, draw: Draw, below: Option<Box<dyn Fn() -> bool>>) -> Self {
         let v = Inner::alloc(mtm()).set_ivars(Ivars {
-            draw: Box::new(draw),
+            draw,
             on_touch: RefCell::new(None),
             link: RefCell::new(None),
             started: Cell::new(0.0),
             until: Cell::new(0.0),
             height: Cell::new(height),
+            below,
         });
         // SAFETY: NSView's `init` has this signature.
         let v: Retained<Inner> = unsafe { msg_send![super(v), init] };
@@ -479,7 +558,22 @@ impl Canvas {
         Self(v)
     }
 
-    pub fn on_touch(&self, f: impl Fn(Touch) -> bool + 'static) {
+    /// VoiceOver says that this is a switch and not a picture.
+    pub(super) fn act_as_switch(&self) {
+        // SAFETY: reads constants of the framework.
+        unsafe {
+            self.0.setAccessibilityRole(Some(objc2_app_kit::NSAccessibilityCheckBoxRole));
+            self.0.setAccessibilitySubrole(Some(objc2_app_kit::NSAccessibilitySwitchSubrole));
+        }
+    }
+
+    pub(super) fn say_state(&self, on: bool) {
+        // SAFETY: a switch has a number as its value.
+        unsafe { self.0.setAccessibilityValue(Some(&objc2_foundation::NSNumber::new_bool(on))) };
+    }
+
+    /// The closure gets the picture, because one that it holds itself would never be freed.
+    pub fn on_touch(&self, f: impl Fn(&Self, Touch) -> bool + 'static) {
         self.0.ivars().on_touch.replace(Some(Rc::new(f)));
     }
 
@@ -492,14 +586,16 @@ impl Canvas {
     }
 
     /// Starts a movement of this many seconds. A running one starts again. With *Reduce motion*, only the end
-    /// is drawn.
-    pub fn play(&self, seconds: f64) {
+    /// is drawn. Returns whether it moves.
+    pub fn play(&self, seconds: f64) -> bool {
         self.0.stop();
-        if animation_allowed() && self.0.window().is_some() {
+        let moves = animation_allowed() && self.0.window().is_some();
+        if moves {
             self.0.ivars().started.set(CACurrentMediaTime());
             self.run(seconds);
         }
         self.redraw();
+        moves
     }
 
     /// Keeps the picture moving for this long from now on, without starting again.
@@ -528,6 +624,12 @@ impl Canvas {
             );
         }
         i.link.replace(Some(link));
+    }
+
+    /// Does what the picture does when the pointer is there, without moving the real one.
+    #[cfg(debug_assertions)]
+    pub fn point_at(&self, x: f64, y: f64) {
+        self.0.touch(Touch::Move { x, y, at: CACurrentMediaTime() });
     }
 
     /// Seconds on the clock that movements use.

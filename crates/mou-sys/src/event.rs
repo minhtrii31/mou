@@ -175,7 +175,8 @@ impl<'a> RawEvent<'a> {
 
     fn wheel(&self, raw: [f64; 2], natural: bool) -> WheelInput {
         let continuous = self.int(field::CONTINUOUS) != 0;
-        let gesture = self.int(field::SCROLL_PHASE) != 0 || self.int(field::MOMENTUM_PHASE) != 0;
+        let fingers = self.int(field::SCROLL_PHASE) != 0;
+        let gesture = fingers || self.int(field::MOMENTUM_PHASE) != 0;
         let mut axes = [0, 1].map(|i| {
             let points = self.float(field::POINTS[i]);
             let whole = self.int(field::LINES[i]) as f64;
@@ -195,7 +196,7 @@ impl<'a> RawEvent<'a> {
                 a.notches = r.abs().copysign(sign);
             }
         }
-        WheelInput { vertical: axes[0], horizontal: axes[1], continuous, gesture, flipped: natural }
+        WheelInput { vertical: axes[0], horizontal: axes[1], continuous, gesture, fingers, flipped: natural }
     }
 
     // ---- changes ----
@@ -303,6 +304,25 @@ mod tests {
         assert_eq!(r.int(field::POINTS[0]), -31);
         assert!((r.float(field::FIXED[0]) + 3.1).abs() < 0.001);
         assert_eq!((r.int(field::CONTINUOUS), r.mods()), (1, Mods::SHIFT));
+    }
+
+    #[test]
+    fn fingers_and_their_momentum_are_told_apart() {
+        for (phase, momentum, expected) in
+            [(0, 0, (false, false)), (2, 0, (true, true)), (0, 2, (true, false))]
+        {
+            let e = wheel(1);
+            CGEvent::set_integer_value_field(Some(&e), field::SCROLL_PHASE, phase);
+            CGEvent::set_integer_value_field(Some(&e), field::MOMENTUM_PHASE, momentum);
+            let before = CGEvent::new_data(None, Some(&e)).unwrap().to_vec();
+            let r = RawEvent::new(&e, CGEventType::ScrollWheel);
+            let (_, raw) = r.hardware();
+            let Some(Kind::Wheel(w)) = r.decode(raw, true) else { panic!() };
+            assert_eq!((w.gesture, w.fingers), expected);
+            // Looking at an event, and adding no keys, leaves every byte of it alone.
+            r.add_mods(Mods::NONE);
+            assert_eq!(CGEvent::new_data(None, Some(&e)).unwrap().to_vec(), before);
+        }
     }
 
     #[test]

@@ -1,8 +1,9 @@
 //! Which settings apply where: rules with their conditions, and profiles.
 
-use crate::app::{App, with};
+use crate::app::{App, act, with};
 use crate::ui::bind::{Builder, Cx, edit_rule, rule_title};
-use crate::ui::settings::Page;
+use crate::ui::scope::{self, app_id, app_name};
+use crate::ui::window::Page;
 use mou_core::action::Action;
 use mou_core::config::{Config, DeviceMatch, Profile, Rule, When};
 use mou_core::text::{sentence, t};
@@ -10,14 +11,24 @@ use mou_core::tf;
 use mou_core::types::DeviceKind;
 use mou_sys::app as running;
 use mou_sys::ui::{
-    self, Align, Button, Label, List, Popup, Recorder, Row, Style, Switch, TextField, View, card, line,
-    padded, row, section, sections, spacer,
+    self, Align, Button, Item, List, MenuButton, Popup, Recorder, Row, Sign, Switch, TextField, Tokens, View,
+    card, empty, line, padded, row, section, sections, spacer,
 };
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 pub fn page() -> Page {
     let b = Builder::default();
+    let when = section(
+        t("When this rule applies"),
+        t(
+            "For scrolling and buttons, the app is the one under the pointer. For the pointer speed, it is the app in front.",
+        ),
+        conditions(&b),
+    );
+    // Without a rule there is nothing to describe.
+    let form = when.clone();
+    b.on_update(move |cx| form.set_hidden(cx.config.rules.is_empty()));
     let view = sections(
         26.0,
         vec![
@@ -28,13 +39,7 @@ pub fn page() -> Page {
                 ),
                 rules(&b),
             ),
-            section(
-                t("When this rule applies"),
-                t(
-                    "For scrolling and buttons, the app is the one under the pointer. For the pointer speed, it is the app in front.",
-                ),
-                conditions(&b),
-            ),
+            when,
             section(
                 t("Profiles"),
                 t(
@@ -44,7 +49,43 @@ pub fn page() -> Page {
             ),
         ],
     );
+    b.edits(view.clone());
     Page { view, updates: b.finish() }
+}
+
+/// Where a rule counts, as a sentence.
+pub fn describe_rule(r: &Rule) -> String {
+    let text = describe(&r.when);
+    sentence(&if r.is_off_switch() { tf!("mou is off: {}", text) } else { text })
+}
+
+/// What a rule changes, for the list.
+fn areas(r: &Rule) -> String {
+    let empty = Rule::default();
+    let all = [
+        (r.scroll != empty.scroll, t("Scrolling")),
+        (r.pointer != empty.pointer, t("Pointer")),
+        (r.buttons != empty.buttons, t("Buttons")),
+        (r.hardware != empty.hardware, t("Device")),
+    ];
+    all.into_iter().filter(|a| a.0).map(|a| a.1).collect::<Vec<_>>().join(", ")
+}
+
+/// Opens the first page on which the rule changes something.
+fn open_settings(a: &App) {
+    let empty = Rule::default();
+    let page = a.config().rules.get(a.interface.selected()).map_or("scrolling", |r| {
+        if r.scroll != empty.scroll {
+            "scrolling"
+        } else if r.buttons != empty.buttons {
+            "buttons"
+        } else if r.pointer != empty.pointer {
+            "pointer"
+        } else {
+            "scrolling"
+        }
+    });
+    a.interface.show_window(a, Some(page));
 }
 
 /// The conditions of a rule in words.
@@ -77,11 +118,6 @@ fn device_title(d: &DeviceMatch) -> String {
     if d.port.is_some() { tf!("{} (this USB port)", base) } else { base }
 }
 
-/// The name of an app that is running, or its ID.
-fn app_name(id: &str) -> String {
-    running::list().into_iter().find(|a| a.1 == id).map_or_else(|| id.to_string(), |a| a.0)
-}
-
 const fn symbol(w: &When) -> &'static str {
     if !w.app.is_empty() {
         "macwindow"
@@ -103,32 +139,27 @@ fn rules(b: &Builder) -> View {
     let list = table.clone();
     b.on_update(move |cx| {
         let rows = cx.config.rules.iter().enumerate().map(|(i, r)| {
-            let (title, mut note) = (rule_title(i, r), describe(&r.when));
-            if r.is_off_switch() {
-                note = tf!("mou is off: {}", note);
-            }
+            let (title, note) = (rule_title(i, r), describe_rule(r));
             // The name often says it already.
             let note = if note.to_lowercase() == title.to_lowercase() { String::new() } else { note };
             Row {
                 symbol: symbol(&r.when),
                 title,
-                note: sentence(&note),
+                note,
+                extra: areas(r),
                 dim: !r.enabled,
                 ..Default::default()
             }
         });
         list.set(rows.collect(), Some(cx.selected));
     });
-    let add = Button::symbol("plus", t("Add a rule"), || {
-        with(|a| {
-            let when = When {
-                device: DeviceMatch { kind: Some(DeviceKind::Mouse), ..Default::default() },
-                ..Default::default()
-            };
-            a.edit(|c| c.rules.push(Rule { name: t("New rule").into(), when, ..Default::default() }));
-            a.interface.select(a, a.config().rules.len() - 1);
-        });
-    });
+    table.on_open(|_| act(open_settings));
+    let new = || {
+        let b = MenuButton::new(t("Add a rule"), || with(scope::all_new_items).unwrap_or_default());
+        b.set_title(t("New Rule"));
+        b.view()
+    };
+    let open = Button::new(t("Show Its Settings"), || act(open_settings));
     let copy = Button::new(t("Duplicate"), || {
         with(|a| {
             let i = a.interface.selected();
@@ -141,7 +172,7 @@ fn rules(b: &Builder) -> View {
             a.interface.select(a, i + 1);
         });
     });
-    let remove = Button::symbol("minus", t("Remove the rule"), || {
+    let take_out = || {
         with(|a| {
             let i = a.interface.selected();
             a.edit(|c| {
@@ -150,7 +181,16 @@ fn rules(b: &Builder) -> View {
                 }
             });
         });
-    });
+    };
+    let remove = Button::symbol("minus", t("Remove the rule"), take_out);
+    table.on_delete(move |_| take_out());
+    let none = empty(
+        "square.3.layers.3d",
+        t("No rules"),
+        t("Without a rule, mou changes nothing. Add one to begin."),
+        vec![new()],
+    );
+    let (list, nothing) = (table.view(), none.clone());
     let shift = |by: isize| {
         with(|a| {
             let i = a.interface.selected();
@@ -168,27 +208,40 @@ fn rules(b: &Builder) -> View {
     let foot = row(
         6.0,
         Align::Center,
-        vec![add.into(), remove.view(), spacer(), copy.view(), up.view(), down.view()],
+        vec![new(), remove.view(), up.view(), down.view(), copy.view(), spacer(), open.view()],
     );
+    let foot = padded(foot, 10.0, 8.0);
+    let bar = foot.clone();
     b.on_update(move |cx| {
         let count = cx.config.rules.len();
-        remove.set_enabled(count > 0);
-        copy.set_enabled(count > 0);
+        list.set_hidden(count == 0);
+        nothing.set_hidden(count > 0);
+        bar.set_hidden(count == 0);
         up.set_enabled(cx.selected > 0);
         down.set_enabled(cx.selected + 1 < count);
     });
-    card(vec![table.view(), padded(foot, 10.0, 8.0)])
-}
-
-/// Splits a list as people type it.
-fn split(text: &str) -> Vec<String> {
-    text.split(',').map(str::trim).filter(|s| !s.is_empty()).map(String::from).collect()
+    card(vec![sections(0.0, vec![none, table.view()]), foot])
 }
 
 /// All controls of a form begin at the same place, so they share this width.
-const FORM: f64 = 330.0;
+const FORM: f64 = 300.0;
 /// The popups that add something to a list.
 const ADD: f64 = 104.0;
+
+/// A list of apps by their names, with a menu to add one.
+fn apps_field(
+    name: &str,
+    placeholder: &str,
+    store: impl Fn(Vec<String>) + 'static,
+    add: impl Fn(String) + Clone + 'static,
+) -> (Tokens, View) {
+    let known = || running::list().into_iter().map(|a| a.0).collect();
+    let list = Tokens::new(name, placeholder, FORM - 8.0 - ADD, app_name, app_id, known, store);
+    let menu = MenuButton::new(t("Add an app"), move || scope::app_items(add.clone()));
+    menu.set_title(t("Add…"));
+    let both = row(8.0, Align::Center, vec![list.view(), menu.view().width(ADD)]);
+    (list, both)
+}
 
 fn conditions(b: &Builder) -> View {
     let enabled = Switch::new(t("Use this rule"), |on| edit_rule(|r| r.enabled = on));
@@ -228,34 +281,37 @@ fn conditions(b: &Builder) -> View {
         edit_rule(|r| r.when.profile = n);
     });
 
-    let apps = TextField::new(t("Apps"), t("In every app"), |text| {
-        let list = split(text);
-        edit_rule(|r| r.when.app = list);
-    });
-    let add_app = app_menu(|id| {
-        edit_rule(|r| {
-            if !r.when.app.contains(&id) {
-                r.when.app.push(id);
-            }
-        });
-    });
-    let displays = TextField::new(t("Displays"), t("On every display"), |text| {
-        let list = split(text);
-        edit_rule(|r| r.when.display = list);
-    });
-    let display_names: Rc<RefCell<Vec<String>>> = Rc::default();
-    let n = display_names.clone();
-    let add_display = Popup::new(t("Add a display"), &[t("Add…")], move |i| {
-        let name = i.checked_sub(1).and_then(|i| n.borrow().get(i).cloned());
-        if let Some(name) = name {
+    let (apps, apps_row) = apps_field(
+        t("Apps"),
+        t("In every app"),
+        |list| edit_rule(|r| r.when.app = list),
+        |id| {
             edit_rule(|r| {
-                if !r.when.display.contains(&name) {
-                    r.when.display.push(name);
+                if !r.when.app.contains(&id) {
+                    r.when.app.push(id);
                 }
             });
-        }
-        with(App::refresh);
+        },
+    );
+    let same = |n: &str| n.to_string();
+    let known = || with(scope::displays).unwrap_or_default();
+    let displays =
+        Tokens::new(t("Displays"), t("On every display"), FORM - 8.0 - ADD, same, same, known, |list| {
+            edit_rule(|r| r.when.display = list)
+        });
+    let add_display = MenuButton::new(t("Add a display"), move || {
+        let items = known().into_iter().map(|name| {
+            Item::action(name.clone(), move || {
+                edit_rule(|r| {
+                    if !r.when.display.contains(&name) {
+                        r.when.display.push(name.clone());
+                    }
+                });
+            })
+        });
+        items.collect()
     });
+    add_display.set_title(t("Add…"));
 
     let port_row = line(t("Only at this USB port"), t("Tells two identical mice apart."), Some(port.view()));
     let form = card(vec![
@@ -266,17 +322,13 @@ fn conditions(b: &Builder) -> View {
         line(t("Profile"), "", Some(profile.view().width(FORM))),
         line(
             t("Apps"),
-            t("By bundle ID, path, or name. A * at the end covers a group: com.example.*"),
-            Some(row(8.0, Align::Center, vec![apps.view().width(FORM - 8.0 - ADD), add_app.width(ADD)])),
+            t("Also by ID or path. A * at the end covers a group: com.example.*"),
+            Some(apps_row),
         ),
         line(
             t("Displays"),
             "",
-            Some(row(
-                8.0,
-                Align::Center,
-                vec![displays.view().width(FORM - 8.0 - ADD), add_display.view().width(ADD)],
-            )),
+            Some(row(8.0, Align::Center, vec![displays.view(), add_display.view().width(ADD)])),
         ),
         line(
             t("Ignore the rules above"),
@@ -285,12 +337,12 @@ fn conditions(b: &Builder) -> View {
         ),
     ]);
     b.on_update(move |cx| {
-        let r = cx.rule();
+        let r = &cx.own;
         enabled.set(r.enabled);
         start_over.set(r.start_over);
         name.set(if r.name == "All mice" { t("All mice") } else { &r.name });
-        apps.set(&r.when.app.join(", "));
-        displays.set(&r.when.display.join(", "));
+        apps.set(&r.when.app);
+        displays.set(&r.when.display);
 
         let (titles, list, at) = device_choices(cx, &r.when.device);
         device.set_items(&titles);
@@ -309,13 +361,6 @@ fn conditions(b: &Builder) -> View {
         profile.set_items(&titles);
         profile.select(names.iter().position(|n| *n == r.when.profile).unwrap_or(0));
         profile_names.replace(names);
-
-        let mut now: Vec<String> = cx.app.displays().into_iter().map(|d| d.name).collect();
-        now.dedup();
-        let mut titles = vec![t("Add…").to_string()];
-        titles.extend(now.clone());
-        add_display.set_items(&titles);
-        display_names.replace(now);
     });
     form
 }
@@ -342,36 +387,6 @@ fn device_choices(cx: &Cx<'_>, now: &DeviceMatch) -> (Vec<String>, Vec<DeviceMat
     // Choosing the current entry again must not lose the port.
     list[at] = now.clone();
     (titles, list, at)
-}
-
-/// A popup with the running apps, and a way to choose any other one.
-fn app_menu(chosen: impl Fn(String) + 'static) -> View {
-    let apps: Vec<(String, String)> = running::list();
-    let mut titles = vec![t("Add…").to_string(), t("Choose a File…").into(), String::new()];
-    titles.extend(apps.iter().map(|a| a.0.clone()));
-    let me: Rc<RefCell<Option<Popup>>> = Rc::default();
-    let m = me.clone();
-    let p = Popup::new(t("Add an app"), &titles, move |i| {
-        match i {
-            0 | 2 => {}
-            1 => {
-                let folder = std::path::Path::new("/Applications");
-                if let Some(f) = ui::choose_file(t("Choose an app or program."), Some(folder)) {
-                    chosen(f.to_string_lossy().into_owned());
-                }
-            }
-            i => {
-                if let Some(a) = apps.get(i - 3) {
-                    chosen(a.1.clone());
-                }
-            }
-        }
-        if let Some(p) = &*m.borrow() {
-            p.select(0);
-        }
-    });
-    me.replace(Some(p.clone()));
-    p.view()
 }
 
 /// Changes a profile's name everywhere it is used.
@@ -435,15 +450,16 @@ fn profiles(b: &Builder) -> View {
         }
     });
     let c = chosen.clone();
-    let add = Button::symbol("plus", t("Add a profile"), move || {
+    let new_profile = move || {
         with(|a| {
             a.edit(|c| c.profiles.push(Profile { name: free_name(c, t("Profile")), ..Default::default() }));
             c.set(a.config().profiles.len().saturating_sub(1));
             a.refresh();
         });
-    });
+    };
+    let add = Button::symbol("plus", t("Add a profile"), new_profile.clone());
     let c = chosen.clone();
-    let remove = Button::symbol("minus", t("Remove the profile"), move || {
+    let take_out = move || {
         let i = c.get();
         with(|a| {
             a.edit(|c| {
@@ -452,7 +468,9 @@ fn profiles(b: &Builder) -> View {
                 }
             });
         });
-    });
+    };
+    let remove = Button::symbol("minus", t("Remove the profile"), take_out.clone());
+    table.on_delete(move |_| take_out());
     let c = chosen.clone();
     let name = TextField::new(t("Name of the profile"), t("Name"), move |text| {
         let (new, i) = (text.trim().to_string(), c.get());
@@ -470,18 +488,19 @@ fn profiles(b: &Builder) -> View {
         });
     });
     let e = edit.clone();
-    let apps = TextField::new(t("Apps that turn the profile on"), t("No app"), move |text| {
-        let list = split(text);
-        e(&|p| p.apps.clone_from(&list));
-    });
-    let e = edit.clone();
-    let add_app = app_menu(move |id| {
-        e(&|p| {
-            if !p.apps.contains(&id) {
-                p.apps.push(id.clone());
-            }
-        });
-    });
+    let e2 = edit.clone();
+    let (apps, apps_row) = apps_field(
+        t("Apps that turn the profile on"),
+        t("No app"),
+        move |list| e(&|p| p.apps.clone_from(&list)),
+        move |id| {
+            e2(&|p| {
+                if !p.apps.contains(&id) {
+                    p.apps.push(id.clone());
+                }
+            });
+        },
+    );
     let e = edit.clone();
     let shortcut = Recorder::new(t("Shortcut of the profile"), move |k| {
         if let Err(why) = k.as_hotkey() {
@@ -498,17 +517,15 @@ fn profiles(b: &Builder) -> View {
         line(
             t("Turns on with"),
             t("The profile is active while one of these apps is in front."),
-            Some(row(8.0, Align::Center, vec![apps.view().width(FORM - 8.0 - ADD), add_app.width(ADD)])),
+            Some(apps_row),
         ),
         line(t("Shortcut"), "", Some(row(8.0, Align::Center, vec![shortcut.view(), clear.view()]))),
     ];
-    let empty = padded(
-        Label::new(t("No profiles yet. Most people do not need one."), Style::Note).view(),
-        14.0,
-        14.0,
-    );
+    let add_first = Button::new(t("Add a Profile"), new_profile);
+    let empty = line(t("No profiles"), t("Most people do not need one."), Some(add_first.view()));
     let (list, all, none) = (table.clone(), details.clone(), empty.clone());
-    let remove2 = remove.clone();
+    let foot = padded(row(6.0, Align::Center, vec![add.into(), remove.into(), spacer()]), 10.0, 8.0);
+    let bar = foot.clone();
     b.on_update(move |cx| {
         let profiles = &cx.config.profiles;
         chosen.set(chosen.get().min(profiles.len().saturating_sub(1)));
@@ -517,7 +534,8 @@ fn profiles(b: &Builder) -> View {
         let shown = profiles.iter().map(|p| {
             let on = active.as_deref() == Some(p.name.as_str());
             Row {
-                symbol: if on { "checkmark.circle.fill" } else { "circle.dashed" },
+                symbol: if on { "checkmark.circle" } else { "circle.dashed" },
+                sign: Sign::State,
                 title: p.name.clone(),
                 note: match (on, manual) {
                     (true, true) => t("Active, chosen by hand").into(),
@@ -538,15 +556,14 @@ fn profiles(b: &Builder) -> View {
         list.view().set_hidden(profiles.is_empty());
         none.set_hidden(!profiles.is_empty());
         all.iter().for_each(|r| r.set_hidden(profiles.is_empty()));
-        remove2.set_enabled(!profiles.is_empty());
+        bar.set_hidden(profiles.is_empty());
         if let Some(p) = profiles.get(chosen.get()) {
             name.set(&p.name);
-            apps.set(&p.apps.join(", "));
+            apps.set(&p.apps);
             shortcut.set(p.shortcut.as_ref());
             clear.view().set_hidden(p.shortcut.is_none());
         }
     });
-    let foot = padded(row(6.0, Align::Center, vec![add.into(), remove.into(), spacer()]), 10.0, 8.0);
     let mut rows = vec![sections(0.0, vec![empty, table.view()]), foot];
     rows.extend(details);
     card(rows)
@@ -578,6 +595,5 @@ mod tests {
         .unwrap();
         assert_eq!(describe(&c.rules[0].when), "all mice, in com.a");
         assert_eq!(describe(&c.rules[1].when), "always, also for the trackpad");
-        assert_eq!(split(" a, b ,,c"), ["a", "b", "c"]);
     }
 }

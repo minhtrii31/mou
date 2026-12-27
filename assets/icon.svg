@@ -1,25 +1,53 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <defs>
-    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#2FB7A6"/>
-      <stop offset="1" stop-color="#125E74"/>
+    <linearGradient id="night" gradientUnits="userSpaceOnUse" x1="0" y1="100" x2="0" y2="924">
+      <stop offset="0" stop-color="#444447"/><stop offset="0.55" stop-color="#222224"/><stop offset="1" stop-color="#0E0E0F"/>
     </linearGradient>
-    <linearGradient id="body" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#FFFFFF"/>
-      <stop offset="1" stop-color="#DCEBEC"/>
+    <linearGradient id="rim" gradientUnits="userSpaceOnUse" x1="300" y1="100" x2="640" y2="924">
+      <stop offset="0" stop-color="#FFF" stop-opacity="0.50"/><stop offset="0.35" stop-color="#FFF" stop-opacity="0.10"/>
+      <stop offset="0.8" stop-color="#FFF" stop-opacity="0.05"/><stop offset="1" stop-color="#FFF" stop-opacity="0.22"/>
+    </linearGradient>
+    <linearGradient id="solid" gradientUnits="userSpaceOnUse" x1="0" y1="220" x2="0" y2="804">
+      <stop offset="0" stop-color="#F7F7F9"/><stop offset="0.45" stop-color="#DFDFE2"/><stop offset="1" stop-color="#ABABB0"/>
+    </linearGradient>
+    <linearGradient id="light" gradientUnits="userSpaceOnUse" x1="380" y1="220" x2="600" y2="804">
+      <stop offset="0" stop-color="#FFF"/><stop offset="0.5" stop-color="#FFF" stop-opacity="0.35"/><stop offset="1" stop-color="#FFF" stop-opacity="0.55"/>
+    </linearGradient>
+    <linearGradient id="glass" gradientUnits="userSpaceOnUse" x1="320" y1="230" x2="470" y2="450">
+      <stop offset="0" stop-color="#77777C"/><stop offset="0.5" stop-color="#48484C"/><stop offset="1" stop-color="#2E2E31"/>
     </linearGradient>
   </defs>
-  <!-- The tile, with the margins of the icon grid of macOS -->
-  <rect x="100" y="100" width="824" height="824" rx="186" fill="url(#sky)"/>
-  <!-- The path of one notch: a quick start that runs out gently -->
-  <path d="M 164 780 C 300 780 316 300 512 300 C 660 300 740 252 860 252" fill="none"
-        stroke="#FFFFFF" stroke-opacity="0.28" stroke-width="34" stroke-linecap="round"/>
-  <!-- The mouse, tilted into the movement -->
-  <g transform="rotate(14 512 540)">
-    <rect x="352" y="292" width="320" height="500" rx="160" fill="#0B3C4C" fill-opacity="0.28" transform="translate(0 18)"/>
-    <rect x="352" y="292" width="320" height="500" rx="160" fill="url(#body)"/>
-    <path d="M 352 500 L 672 500" stroke="#9FC0C5" stroke-width="10"/>
-    <rect x="482" y="352" width="60" height="124" rx="30" fill="#FF8A4C"/>
-    <rect x="482" y="352" width="60" height="50" rx="25" fill="#FFB48A"/>
+  <!-- The plate, with the margins of the icon grid of macOS -->
+  <path d="M100 340 C100 191.2 191.2 100 340 100 L684 100 C832.8 100 924 191.2 924 340 L924 684 C924 832.8 832.8 924 684 924 L340 924 C191.2 924 100 832.8 100 684 Z" transform="translate(0 6)" fill="#000" fill-opacity="0.1" stroke="#000" stroke-opacity="0.1" stroke-width="2"/>
+  <path d="M100 340 C100 191.2 191.2 100 340 100 L684 100 C832.8 100 924 191.2 924 340 L924 684 C924 832.8 832.8 924 684 924 L340 924 C191.2 924 100 832.8 100 684 Z" transform="translate(0 10)" fill="#000" fill-opacity="0.06" stroke="#000" stroke-opacity="0.06" stroke-width="14"/>
+  <path d="M100 340 C100 191.2 191.2 100 340 100 L684 100 C832.8 100 924 191.2 924 340 L924 684 C924 832.8 832.8 924 684 924 L340 924 C191.2 924 100 832.8 100 684 Z" transform="translate(0 14)" fill="#000" fill-opacity="0.04" stroke="#000" stroke-opacity="0.04" stroke-width="28"/>
+  <path d="M100 340 C100 191.2 191.2 100 340 100 L684 100 C832.8 100 924 191.2 924 340 L924 684 C924 832.8 832.8 924 684 924 L340 924 C191.2 924 100 832.8 100 684 Z" fill="url(#night)"/>
+  <path d="M102.5 340 C102.5 192.8 192.8 102.5 340 102.5 L684 102.5 C831.2 102.5 921.5 192.8 921.5 340 L921.5 684 C921.5 831.2 831.2 921.5 684 921.5 L340 921.5 C192.8 921.5 102.5 831.2 102.5 684 Z" fill="none" stroke="url(#rim)" stroke-width="5"/>
+  <!-- What the parts of the mouse leave dark on the plate -->
+  <g>
+    <path d="M290 424 C290 307.5 381.5 216 498 216 L485 216 C492.8 216 499 222.2 499 230 L499 278 C499 284.7 493.7 290 487 290 L486 290 C467 290 452 305 452 324 L452 463 C452 470.8 445.8 477 438 477 L316 477 C301.4 477 290 465.6 290 451 Z" transform="translate(0 8)" fill="#000" fill-opacity="0.1" stroke="#000" stroke-opacity="0.1" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M290 424 C290 307.5 381.5 216 498 216 L485 216 C492.8 216 499 222.2 499 230 L499 278 C499 284.7 493.7 290 487 290 L486 290 C467 290 452 305 452 324 L452 463 C452 470.8 445.8 477 438 477 L316 477 C301.4 477 290 465.6 290 451 Z" transform="translate(0 14)" fill="#000" fill-opacity="0.08" stroke="#000" stroke-opacity="0.08" stroke-width="16" stroke-linejoin="round"/>
+    <path d="M290 424 C290 307.5 381.5 216 498 216 L485 216 C492.8 216 499 222.2 499 230 L499 278 C499 284.7 493.7 290 487 290 L486 290 C467 290 452 305 452 324 L452 463 C452 470.8 445.8 477 438 477 L316 477 C301.4 477 290 465.6 290 451 Z" transform="translate(0 20)" fill="#000" fill-opacity="0.06" stroke="#000" stroke-opacity="0.06" stroke-width="32" stroke-linejoin="round"/>
+    <path d="M290 424 C290 307.5 381.5 216 498 216 L485 216 C492.8 216 499 222.2 499 230 L499 278 C499 284.7 493.7 290 487 290 L486 290 C467 290 452 305 452 324 L452 463 C452 470.8 445.8 477 438 477 L316 477 C301.4 477 290 465.6 290 451 Z" transform="translate(0 26)" fill="#000" fill-opacity="0.045" stroke="#000" stroke-opacity="0.045" stroke-width="52" stroke-linejoin="round"/>
+    <path d="M734 451 C734 465.6 722.6 477 708 477 L586 477 C578.2 477 572 470.8 572 463 L572 324 C572 305 557 290 538 290 L537 290 C530.3 290 525 284.7 525 278 L525 230 C525 222.2 531.2 216 539 216 L526 216 C642.5 216 734 307.5 734 424 Z" transform="translate(0 8)" fill="#000" fill-opacity="0.1" stroke="#000" stroke-opacity="0.1" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M734 451 C734 465.6 722.6 477 708 477 L586 477 C578.2 477 572 470.8 572 463 L572 324 C572 305 557 290 538 290 L537 290 C530.3 290 525 284.7 525 278 L525 230 C525 222.2 531.2 216 539 216 L526 216 C642.5 216 734 307.5 734 424 Z" transform="translate(0 14)" fill="#000" fill-opacity="0.08" stroke="#000" stroke-opacity="0.08" stroke-width="16" stroke-linejoin="round"/>
+    <path d="M734 451 C734 465.6 722.6 477 708 477 L586 477 C578.2 477 572 470.8 572 463 L572 324 C572 305 557 290 538 290 L537 290 C530.3 290 525 284.7 525 278 L525 230 C525 222.2 531.2 216 539 216 L526 216 C642.5 216 734 307.5 734 424 Z" transform="translate(0 20)" fill="#000" fill-opacity="0.06" stroke="#000" stroke-opacity="0.06" stroke-width="32" stroke-linejoin="round"/>
+    <path d="M734 451 C734 465.6 722.6 477 708 477 L586 477 C578.2 477 572 470.8 572 463 L572 324 C572 305 557 290 538 290 L537 290 C530.3 290 525 284.7 525 278 L525 230 C525 222.2 531.2 216 539 216 L526 216 C642.5 216 734 307.5 734 424 Z" transform="translate(0 26)" fill="#000" fill-opacity="0.045" stroke="#000" stroke-opacity="0.045" stroke-width="52" stroke-linejoin="round"/>
+    <path d="M290 529 C290 514.4 301.4 503 316 503 L708 503 C722.6 503 734 514.4 734 529 L734 592 C734 713 639 808 518 808 L506 808 C385 808 290 713 290 592 Z" transform="translate(0 8)" fill="#000" fill-opacity="0.1" stroke="#000" stroke-opacity="0.1" stroke-width="4" stroke-linejoin="round"/>
+    <path d="M290 529 C290 514.4 301.4 503 316 503 L708 503 C722.6 503 734 514.4 734 529 L734 592 C734 713 639 808 518 808 L506 808 C385 808 290 713 290 592 Z" transform="translate(0 14)" fill="#000" fill-opacity="0.08" stroke="#000" stroke-opacity="0.08" stroke-width="16" stroke-linejoin="round"/>
+    <path d="M290 529 C290 514.4 301.4 503 316 503 L708 503 C722.6 503 734 514.4 734 529 L734 592 C734 713 639 808 518 808 L506 808 C385 808 290 713 290 592 Z" transform="translate(0 20)" fill="#000" fill-opacity="0.06" stroke="#000" stroke-opacity="0.06" stroke-width="32" stroke-linejoin="round"/>
+    <path d="M290 529 C290 514.4 301.4 503 316 503 L708 503 C722.6 503 734 514.4 734 529 L734 592 C734 713 639 808 518 808 L506 808 C385 808 290 713 290 592 Z" transform="translate(0 26)" fill="#000" fill-opacity="0.045" stroke="#000" stroke-opacity="0.045" stroke-width="52" stroke-linejoin="round"/>
+    </g>
+  <!-- A mouse from above: one button of clear glass, the rest solid -->
+  <path d="M290 424 C290 307.5 381.5 216 498 216 L485 216 C492.8 216 499 222.2 499 230 L499 278 C499 284.7 493.7 290 487 290 L486 290 C467 290 452 305 452 324 L452 463 C452 470.8 445.8 477 438 477 L316 477 C301.4 477 290 465.6 290 451 Z" fill="url(#solid)"/>
+  <path d="M315.0 424.0 A183 183 0 0 1 411.0 263.0 Q427.0 255.3 427.0 273.3 L427.0 438.0 Q427.0 452.0 413.0 452.0 L327.0 452.0 Q315.0 452.0 315.0 440.0 Z" fill="url(#glass)" stroke="#000" stroke-opacity="0.28" stroke-width="5"/>
+  <path d="M734 451 C734 465.6 722.6 477 708 477 L586 477 C578.2 477 572 470.8 572 463 L572 324 C572 305 557 290 538 290 L537 290 C530.3 290 525 284.7 525 278 L525 230 C525 222.2 531.2 216 539 216 L526 216 C642.5 216 734 307.5 734 424 Z" fill="url(#solid)"/>
+  <path d="M290 529 C290 514.4 301.4 503 316 503 L708 503 C722.6 503 734 514.4 734 529 L734 592 C734 713 639 808 518 808 L506 808 C385 808 290 713 290 592 Z" fill="url(#solid)"/>
+  <path d="M478 355.9 C478 336.9 492.9 322 511.9 322 L512.1 322 C531.1 322 546 336.9 546 355.9 L546 437.1 C546 456.1 531.1 471 512.1 471 L511.9 471 C492.9 471 478 456.1 478 437.1 Z" fill="url(#solid)"/>
+  <!-- Edges that catch the light -->
+  <g fill="none" stroke="url(#light)" stroke-width="5">
+    <path d="M292.5 424 C292.5 308.9 382.9 218.5 498 218.5 L485 218.5 C491.4 218.5 496.5 223.6 496.5 230 L496.5 278 C496.5 283.3 492.3 287.5 487 287.5 L486 287.5 C465.6 287.5 449.5 303.6 449.5 324 L449.5 463 C449.5 469.4 444.4 474.5 438 474.5 L316 474.5 C302.8 474.5 292.5 464.2 292.5 451 Z"/>
+    <path d="M731.5 451 C731.5 464.2 721.2 474.5 708 474.5 L586 474.5 C579.6 474.5 574.5 469.4 574.5 463 L574.5 324 C574.5 303.6 558.4 287.5 538 287.5 L537 287.5 C531.7 287.5 527.5 283.3 527.5 278 L527.5 230 C527.5 223.6 532.6 218.5 539 218.5 L526 218.5 C641.1 218.5 731.5 308.9 731.5 424 Z"/>
+    <path d="M292.5 529 C292.5 515.8 302.8 505.5 316 505.5 L708 505.5 C721.2 505.5 731.5 515.8 731.5 529 L731.5 592 C731.5 711.6 637.6 805.5 518 805.5 L506 805.5 C386.4 805.5 292.5 711.6 292.5 592 Z"/>
   </g>
 </svg>

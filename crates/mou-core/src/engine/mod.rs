@@ -64,6 +64,31 @@ pub struct AxisDelta {
     pub points: f64,
 }
 
+impl AxisDelta {
+    /// Whole lines, or the best guess if an event does not have any.
+    pub(crate) fn whole_lines(&self) -> f64 {
+        [self.whole, self.notches, self.lines, self.points / scroll::POINTS_PER_LINE]
+            .into_iter()
+            .find(|v| *v != 0.0)
+            .unwrap_or_default()
+    }
+
+    /// The same for a wheel that sends `m` small steps for a notch, which macOS takes for whole ones.
+    #[must_use]
+    pub fn in_steps(&self, m: f64) -> Self {
+        // macOS sees many events in a short time and accelerates each of them. A single step does not say how
+        // fast the wheel turns, but several in one event do.
+        let steps = self.notches.abs();
+        let whole = if steps == 0.0 {
+            self.whole
+        } else {
+            let faster = (self.whole.abs() - steps).max(0.0) * (1.0 - 1.0 / steps).max(0.0);
+            (steps + faster).copysign(self.notches)
+        };
+        Self { notches: self.notches / m, lines: self.lines / m, whole: whole / m, points: self.points / m }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct WheelInput {
     pub vertical: AxisDelta,
@@ -72,6 +97,8 @@ pub struct WheelInput {
     pub continuous: bool,
     /// Has phases, as from a trackpad or Magic Mouse.
     pub gesture: bool,
+    /// A gesture whose fingers are still there, not the momentum after them.
+    pub fingers: bool,
     /// macOS "natural scrolling" has flipped the signs.
     pub flipped: bool,
 }
@@ -215,6 +242,7 @@ pub struct Engine {
     devices: HashMap<DeviceId, DeviceInfo>,
     last_mouse: Option<DeviceId>,
     watch_mouse: bool,
+    needed: bool,
     cache: HashMap<Option<DeviceId>, Arc<Resolved>>,
     repeat: RepeatTiming,
     any_always_move_scroll: bool,
@@ -247,6 +275,11 @@ pub struct Engine {
 }
 
 impl Engine {
+    /// The user has changed the key repeat in System Settings.
+    pub fn set_repeat(&mut self, repeat: RepeatTiming) {
+        self.repeat = repeat;
+    }
+
     pub fn new(config: Arc<Config>, repeat: RepeatTiming) -> Self {
         let mut e = Self {
             config: Arc::default(),
@@ -254,6 +287,7 @@ impl Engine {
             devices: HashMap::new(),
             last_mouse: None,
             watch_mouse: false,
+            needed: false,
             cache: HashMap::new(),
             repeat,
             any_always_move_scroll: false,
@@ -286,7 +320,7 @@ impl Engine {
         self.any_always_move_scroll =
             config.rules.iter().any(|r| r.enabled && r.pointer.move_to_scroll == Some(MoveScroll::Always));
         self.config = config;
-        self.update_mouse_watch();
+        self.devices_or_rules_changed();
         self.cache.clear();
     }
 
@@ -307,14 +341,14 @@ impl Engine {
 
     pub fn device_added(&mut self, id: DeviceId, info: DeviceInfo) {
         self.devices.insert(id, info);
-        self.update_mouse_watch();
+        self.devices_or_rules_changed();
         self.cache.clear();
     }
 
     pub fn device_removed(&mut self, t: Ns, id: DeviceId) {
         self.release_all(t, Release::Gone(id));
         self.devices.remove(&id);
-        self.update_mouse_watch();
+        self.devices_or_rules_changed();
         if self.last_mouse == Some(id) {
             self.last_mouse = None;
         }
@@ -356,13 +390,18 @@ impl Engine {
         std::mem::take(&mut self.traces)
     }
 
-    // With several mice, even a plain movement can disambiguate the next button.
-    fn update_mouse_watch(&mut self) {
+    fn devices_or_rules_changed(&mut self) {
+        // With several mice, even a plain movement can disambiguate the next button.
         self.watch_mouse = self.devices.values().filter(|d| d.kind == DeviceKind::Mouse).nth(1).is_some()
             && self.config.rules.iter().any(|r| {
                 r.enabled
                     && !r.when.device.is_empty()
                     && (r.buttons != Default::default() || r.pointer.move_to_scroll.is_some())
+            });
+        self.needed = self.devices.values().any(|d| d.kind == DeviceKind::Mouse)
+            || self.config.rules.iter().any(|r| {
+                let of = &r.when.device;
+                r.enabled && (of.is_empty() || self.devices.values().any(|d| of.matches(d)))
             });
     }
 
@@ -462,6 +501,12 @@ impl Engine {
             && self.again.is_none()
             && self.question.is_none()
             && self.auto.is_none()
+    }
+
+    /// Whether any event can concern mou at all. Without a mouse and without a rule for what is connected,
+    /// every event would pass unchanged, so there is no reason to look at it.
+    pub fn is_needed(&self) -> bool {
+        self.needed
     }
 
     /// Whether pointer movement events are needed now.

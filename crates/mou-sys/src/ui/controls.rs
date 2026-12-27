@@ -1,6 +1,6 @@
 //! Labels, buttons, sliders, and other single controls.
 
-use super::{View, attach, mtm, ns, on_action};
+use super::{View, attach, commit_typing, mtm, ns, on_action};
 use crate::guard::guard;
 use crate::keymap::KeyMap;
 use block2::RcBlock;
@@ -14,15 +14,14 @@ use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send};
 use objc2_app_kit::{
     NSAccessibility, NSBezelStyle, NSButton, NSButtonType, NSCellImagePosition, NSColor,
     NSControlBorderShape, NSControlSize, NSControlStateValueOff, NSControlStateValueOn,
-    NSControlTextEditingDelegate, NSEvent, NSEventMask, NSEventModifierFlags, NSFont, NSFontWeightSemibold,
-    NSImage, NSImageSymbolConfiguration, NSImageView, NSLayoutConstraintOrientation, NSLineBreakMode,
-    NSPopUpButton, NSScrollView, NSSegmentDistribution, NSSegmentedControl, NSSlider, NSSwitch, NSTextField,
-    NSTextFieldDelegate, NSTextView,
+    NSControlTextEditingDelegate, NSEvent, NSEventMask, NSEventModifierFlags, NSFont, NSFontTextStyleBody,
+    NSFontTextStyleHeadline, NSFontTextStyleSubheadline, NSFontTextStyleTitle2, NSFontWeightRegular,
+    NSFontWeightSemibold, NSImage, NSImageSymbolConfiguration, NSImageView, NSLayoutConstraintOrientation,
+    NSLineBreakMode, NSPopUpButton, NSProgressIndicator, NSProgressIndicatorStyle, NSScrollView,
+    NSSegmentDistribution, NSSegmentedControl, NSSlider, NSSwitch, NSTextField, NSTextFieldDelegate,
+    NSTextView, NSTokenField, NSTokenFieldDelegate,
 };
-use objc2_app_kit::{NSFontAttributeName, NSForegroundColorAttributeName};
-use objc2_foundation::{
-    NSAttributedString, NSDictionary, NSNotification, NSObject, NSObjectProtocol, NSSize,
-};
+use objc2_foundation::{NSDictionary, NSNotification, NSObject, NSObjectProtocol, NSSize, NSString};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -56,16 +55,47 @@ fn button_view(b: &Retained<NSButton>) -> View {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
-    /// The largest text of a window.
-    Large,
+    /// The name of what a window or a page shows.
     Title,
     Heading,
     Body,
     /// Smaller and less prominent.
     Note,
-    Warning,
+    /// A value whose digits all have the same width, so that it does not jump when it changes.
+    Number,
     /// Every character has the same width.
     Code,
+}
+
+/// The text styles of the system. Only the title is heavier than the style it takes its size from.
+pub(super) fn font(style: Style) -> Retained<NSFont> {
+    // SAFETY: reads constants of the framework; no options are passed.
+    unsafe {
+        let of = |s| NSFont::preferredFontForTextStyle_options(s, &NSDictionary::new());
+        let body = || of(NSFontTextStyleBody).pointSize();
+        match style {
+            Style::Title => {
+                NSFont::systemFontOfSize_weight(of(NSFontTextStyleTitle2).pointSize(), NSFontWeightSemibold)
+            }
+            Style::Heading => of(NSFontTextStyleHeadline),
+            Style::Body => of(NSFontTextStyleBody),
+            Style::Note => of(NSFontTextStyleSubheadline),
+            Style::Number => NSFont::monospacedDigitSystemFontOfSize_weight(body(), NSFontWeightRegular),
+            Style::Code => NSFont::monospacedSystemFontOfSize_weight(
+                of(NSFontTextStyleSubheadline).pointSize(),
+                NSFontWeightRegular,
+            ),
+        }
+    }
+}
+
+/// A line symbol of the system in one size and the regular weight.
+pub(super) fn symbol_image(name: &str, size: f64) -> Option<Retained<NSImage>> {
+    // SAFETY: reads a constant of the framework.
+    let c =
+        NSImageSymbolConfiguration::configurationWithPointSize_weight(size, unsafe { NSFontWeightRegular });
+    NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(name), None)?
+        .imageWithSymbolConfiguration(&c)
 }
 
 define_class!(
@@ -82,8 +112,11 @@ define_class!(
         fn set_frame_size(&self, size: NSSize) {
             // SAFETY: passes the call on with the same signature.
             let () = unsafe { msg_send![super(self), setFrameSize: size] };
-            if self.maximumNumberOfLines() != 1 && (self.preferredMaxLayoutWidth() - size.width).abs() > 0.5 {
-                self.setPreferredMaxLayoutWidth(size.width);
+            // The cell keeps this much free at the sides when it draws, but not when it measures. A text that just fits
+            // would lose its last line.
+            let width = size.width - 4.0;
+            if self.maximumNumberOfLines() != 1 && (self.preferredMaxLayoutWidth() - width).abs() > 0.5 {
+                self.setPreferredMaxLayoutWidth(width);
             }
         }
     }
@@ -108,23 +141,9 @@ impl Label {
             240.0,
             NSLayoutConstraintOrientation::Horizontal,
         );
-        let small = NSFont::smallSystemFontSize();
-        let normal = NSFont::systemFontSize();
-        // SAFETY: reads a constant of the framework.
-        let bold = unsafe { NSFontWeightSemibold };
-        let font = match style {
-            Style::Large => NSFont::systemFontOfSize_weight(28.0, bold),
-            Style::Title => NSFont::systemFontOfSize_weight(20.0, bold),
-            Style::Heading => NSFont::systemFontOfSize_weight(normal, bold),
-            Style::Body => NSFont::systemFontOfSize(normal),
-            Style::Note | Style::Warning => NSFont::systemFontOfSize(small),
-            Style::Code => NSFont::monospacedSystemFontOfSize_weight(small, 0.0),
-        };
-        l.setFont(Some(&font));
-        match style {
-            Style::Note => l.setTextColor(Some(&NSColor::secondaryLabelColor())),
-            Style::Warning => l.setTextColor(Some(&NSColor::systemOrangeColor())),
-            _ => {}
+        l.setFont(Some(&font(style)));
+        if style == Style::Note {
+            l.setTextColor(Some(&NSColor::secondaryLabelColor()));
         }
         Self(l)
     }
@@ -177,6 +196,13 @@ impl Label {
         self
     }
 
+    /// In the color for less important text.
+    #[must_use]
+    pub fn subdued(self) -> Self {
+        self.0.setTextColor(Some(&NSColor::secondaryLabelColor()));
+        self
+    }
+
     #[must_use]
     pub fn centered(self) -> Self {
         self.0.setAlignment(objc2_app_kit::NSTextAlignment::Center);
@@ -190,7 +216,7 @@ impl Label {
     }
 }
 
-/// A symbol that can change, with the movement the system has for that.
+/// A line symbol in the accent color that can change, with the movement the system has for that.
 #[derive(Clone)]
 pub struct Symbol(Retained<NSImageView>, Rc<RefCell<String>>, f64);
 
@@ -199,6 +225,7 @@ impl Symbol {
         let v = NSImageView::new(mtm());
         v.setAccessibilityElement(false);
         let s = Self(v, Rc::default(), size);
+        s.tint(super::Ink::Accent);
         s.set(name);
         s
     }
@@ -208,10 +235,7 @@ impl Symbol {
             return;
         }
         let first = self.1.replace(name.into()).is_empty();
-        let c = NSImageSymbolConfiguration::configurationWithPointSize_weight(self.2, 0.0);
-        let i = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(name), None)
-            .and_then(|i| i.imageWithSymbolConfiguration(&c));
-        let Some(i) = i else { return };
+        let Some(i) = symbol_image(name, self.2) else { return };
         if !first && super::animation_allowed() && self.0.window().is_some_and(|w| w.isVisible()) {
             crate::symbols::replace(&self.0, &i);
         } else {
@@ -219,8 +243,8 @@ impl Symbol {
         }
     }
 
-    pub fn tint(&self, ink: Option<super::Ink>) {
-        self.0.setContentTintColor(ink.map(super::Ink::color).as_deref());
+    pub fn tint(&self, ink: super::Ink) {
+        self.0.setContentTintColor(Some(&ink.color()));
     }
 
     pub fn view(&self) -> View {
@@ -228,36 +252,81 @@ impl Symbol {
     }
 }
 
+/// Turns while something takes its time.
+#[derive(Clone)]
+pub struct Spinner(Retained<NSProgressIndicator>);
+
+impl Default for Spinner {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Spinner {
+    pub fn new() -> Self {
+        let p = NSProgressIndicator::new(mtm());
+        p.setStyle(NSProgressIndicatorStyle::Spinning);
+        p.setControlSize(NSControlSize::Small);
+        p.setHidden(true);
+        // The text next to it says the same.
+        p.setAccessibilityElement(false);
+        Self(p)
+    }
+
+    pub fn spin(&self, on: bool) {
+        self.0.setHidden(!on);
+        // SAFETY: a sender is optional.
+        unsafe { if on { self.0.startAnimation(None) } else { self.0.stopAnimation(None) } }
+    }
+
+    pub fn view(&self) -> View {
+        View(Retained::into_super(self.0.clone()))
+    }
+}
+
 /// The icon of this app.
 pub fn app_icon(size: f64) -> View {
     let v = NSImageView::new(mtm());
-    // SAFETY: reads a constant of the framework.
-    v.setImage(NSImage::imageNamed(unsafe { objc2_app_kit::NSImageNameApplicationIcon }).as_deref());
+    v.setImage(objc2_app_kit::NSApplication::sharedApplication(mtm()).applicationIconImage().as_deref());
     v.setAccessibilityElement(false);
     let v = View(Retained::into_super(Retained::into_super(v)));
     v.width(size).height(size)
 }
 
-/// A picture from the system's symbol set.
-pub fn image(symbol: &str, size: f64) -> View {
-    let v = NSImageView::new(mtm());
-    if let Some(i) = NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), None) {
-        let c = NSImageSymbolConfiguration::configurationWithPointSize_weight(size, 0.0);
-        v.setImage(i.imageWithSymbolConfiguration(&c).as_deref());
+/// Uses a picture file as the icon of this program, for one that is not an app. Nothing happens if it cannot be read.
+pub fn use_icon(file: &std::path::Path) {
+    let Ok(data) = std::fs::read(file) else { return };
+    let data = objc2_foundation::NSData::with_bytes(&data);
+    if let Some(i) = NSImage::initWithData(NSImage::alloc(), &data) {
+        // SAFETY: a valid image, on the main thread.
+        unsafe { objc2_app_kit::NSApplication::sharedApplication(mtm()).setApplicationIconImage(Some(&i)) };
     }
-    v.setAccessibilityElement(false);
-    View(Retained::into_super(Retained::into_super(v)))
+}
+
+/// A line symbol in the accent color, next to a text that says the same.
+pub fn mark(symbol: &str, size: f64) -> View {
+    Symbol::new(symbol, size).view()
 }
 
 #[derive(Clone)]
 pub struct Button(Retained<NSButton>);
+
+/// Like [`on_action`], but a text that is being typed comes first.
+fn on_click_of(b: &Retained<NSButton>, on_click: impl Fn() + 'static) {
+    let me = objc2::rc::Weak::from_retained(b);
+    on_action(b, move || {
+        commit_typing(me.load().and_then(|b| b.window()));
+        on_click();
+    });
+}
 
 impl Button {
     pub fn new(title: &str, on_click: impl Fn() + 'static) -> Self {
         let b = NSButton::new(mtm());
         b.setTitle(&ns(title));
         b.setBezelStyle(NSBezelStyle::Push);
-        on_action(&b, on_click);
+        b.setBorderShape(NSControlBorderShape::Capsule);
+        on_click_of(&b, on_click);
         Self(b)
     }
 
@@ -266,14 +335,13 @@ impl Button {
         let b = NSButton::new(mtm());
         b.setTitle(&ns(""));
         b.setBezelStyle(NSBezelStyle::Push);
-        b.setImage(
-            NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), Some(&ns(name)))
-                .as_deref(),
-        );
+        b.setBorderShape(NSControlBorderShape::Circle);
+        // A little smaller than usual, so that tall symbols stay inside of the circle, too.
+        b.setImage(symbol_image(symbol, 11.5).as_deref());
         b.setImagePosition(NSCellImagePosition::ImageOnly);
         b.setAccessibilityLabel(Some(&ns(name)));
         b.setToolTip(Some(&ns(name)));
-        on_action(&b, on_click);
+        on_click_of(&b, on_click);
         Self(b)
     }
 
@@ -291,35 +359,6 @@ impl Button {
         self
     }
 
-    /// Without a frame, for places with many buttons.
-    #[must_use]
-    pub fn plain(self) -> Self {
-        self.0.setBordered(false);
-        self
-    }
-
-    /// Glass, for a button that floats on a picture.
-    #[must_use]
-    pub fn glass(self) -> Self {
-        self.0.setBezelStyle(NSBezelStyle::Glass);
-        self.0.setBorderShape(NSControlBorderShape::Capsule);
-        self.0.setControlSize(NSControlSize::Large);
-        // The pictures are dark enough for white text in both looks, so the glass is always the dark one.
-        // SAFETY: reads a constant of the framework.
-        let dark = unsafe { objc2_app_kit::NSAppearanceNameDarkAqua };
-        let look = objc2_app_kit::NSAppearance::appearanceNamed(dark);
-        objc2_app_kit::NSAppearanceCustomization::setAppearance(&*self.0, look.as_deref());
-        self.whiten();
-        self
-    }
-
-    /// A large button for the one thing to do next.
-    #[must_use]
-    pub fn large(self) -> Self {
-        self.0.setControlSize(NSControlSize::Large);
-        self
-    }
-
     /// A symbol in front of the title.
     #[must_use]
     pub fn with_symbol(self, symbol: &str) -> Self {
@@ -332,11 +371,11 @@ impl Button {
         self
     }
 
-    /// Less prominent than the text next to it.
+    /// Without a frame, and less prominent than the text next to it.
     #[must_use]
     pub fn quiet(self) -> Self {
         self.0.setBordered(false);
-        self.0.setContentTintColor(Some(&NSColor::tertiaryLabelColor()));
+        self.0.setContentTintColor(Some(&NSColor::secondaryLabelColor()));
         self
     }
 
@@ -347,35 +386,6 @@ impl Button {
             self.0.setAccessibilityLabel(Some(&ns(t)));
         } else {
             self.0.setTitle(&ns(t));
-        }
-        if self.0.bezelStyle() == NSBezelStyle::Glass {
-            self.whiten();
-        }
-    }
-
-    /// The system color of a title on glass takes on the color below it, and gets too faint for a picture
-    /// when another window is in front.
-    fn whiten(&self) {
-        let white = NSColor::whiteColor();
-        self.0.setContentTintColor(Some(&white));
-        let font = self.0.font().unwrap_or_else(|| NSFont::systemFontOfSize(NSFont::systemFontSize()));
-        // SAFETY: reads constants of the framework.
-        let keys = unsafe { [NSFontAttributeName, NSForegroundColorAttributeName] };
-        let values: [&AnyObject; 2] = [&font, &white];
-        let looks = NSDictionary::from_slices(&keys, &values);
-        // SAFETY: each key has a value of its type.
-        let title = unsafe {
-            NSAttributedString::initWithString_attributes(
-                NSAttributedString::alloc(),
-                &self.0.title(),
-                Some(&looks),
-            )
-        };
-        self.0.setAttributedTitle(&title);
-        if let Some(i) = self.0.image() {
-            let colors = objc2_foundation::NSArray::from_retained_slice(&[white]);
-            let c = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPaletteColors(&colors);
-            self.0.setImage(i.imageWithSymbolConfiguration(&c).as_deref());
         }
     }
 
@@ -410,7 +420,10 @@ impl Checkbox {
         let me = objc2::rc::Weak::from_retained(&b);
         on_action(&b, move || {
             if let Some(b) = me.load() {
-                on_change(b.state() == NSControlStateValueOn);
+                let state = b.state();
+                commit_typing(b.window());
+                b.setState(state);
+                on_change(state == NSControlStateValueOn);
             }
         });
         Self(b)
@@ -440,55 +453,31 @@ impl From<Checkbox> for View {
 }
 
 /// The small button that shows or hides more rows.
-pub fn disclosure(name: &str, open: bool, on_change: impl Fn(bool) + 'static) -> View {
-    let b = NSButton::new(mtm());
-    b.setBezelStyle(NSBezelStyle::PushDisclosure);
-    b.setButtonType(NSButtonType::PushOnPushOff);
-    b.setState(if open { NSControlStateValueOn } else { NSControlStateValueOff });
-    b.setTitle(&ns(""));
-    b.setAccessibilityLabel(Some(&ns(name)));
-    let me = objc2::rc::Weak::from_retained(&b);
-    on_action(&b, move || {
-        if let Some(b) = me.load() {
-            on_change(b.state() == NSControlStateValueOn);
-        }
-    });
-    button_view(&b)
-}
-
-/// A picture that can be chosen, with its name below it.
 #[derive(Clone)]
-pub struct Tile {
-    view: View,
-    button: Retained<NSButton>,
-}
+pub struct Disclosure(Retained<NSButton>);
 
-impl Tile {
-    pub fn new(name: &str, picture: &super::Canvas, on_choose: impl Fn() + 'static) -> Self {
+impl Disclosure {
+    pub fn new(name: &str, on_change: impl Fn(bool) + 'static) -> Self {
         let b = NSButton::new(mtm());
-        b.setButtonType(NSButtonType::Radio);
+        b.setBezelStyle(NSBezelStyle::PushDisclosure);
+        b.setButtonType(NSButtonType::PushOnPushOff);
         b.setTitle(&ns(""));
-        b.setTransparent(true);
         b.setAccessibilityLabel(Some(&ns(name)));
-        on_action(&b, on_choose);
-        let label = Label::new(name, Style::Note).single_line().centered();
-        let all = super::sections(5.0, vec![picture.view(), label.view()]);
-        // The button covers the picture and the name, so both can be clicked.
-        super::layout::pin(
-            &all.0,
-            &b,
-            objc2_foundation::NSEdgeInsets { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0 },
-            true,
-        );
-        Self { view: all, button: b }
+        let me = objc2::rc::Weak::from_retained(&b);
+        on_action(&b, move || {
+            if let Some(b) = me.load() {
+                on_change(b.state() == NSControlStateValueOn);
+            }
+        });
+        Self(b)
     }
 
-    pub fn set(&self, on: bool) {
-        self.button.setState(if on { NSControlStateValueOn } else { NSControlStateValueOff });
+    pub fn set(&self, open: bool) {
+        self.0.setState(if open { NSControlStateValueOn } else { NSControlStateValueOff });
     }
 
     pub fn view(&self) -> View {
-        self.view.clone()
+        button_view(&self.0)
     }
 }
 
@@ -504,7 +493,10 @@ impl Switch {
         let me = objc2::rc::Weak::from_retained(&s);
         on_action(&s, move || {
             if let Some(s) = me.load() {
-                on_change(s.state() == NSControlStateValueOn);
+                let state = s.state();
+                commit_typing(s.window());
+                s.setState(state);
+                on_change(state == NSControlStateValueOn);
             }
         });
         Self(s)
@@ -534,7 +526,10 @@ impl Slider {
         let me = objc2::rc::Weak::from_retained(&s);
         on_action(&s, move || {
             if let Some(s) = me.load() {
-                on_change(s.doubleValue());
+                let value = s.doubleValue();
+                commit_typing(s.window());
+                s.setDoubleValue(value);
+                on_change(value);
             }
         });
         Self(s)
@@ -572,7 +567,11 @@ impl Segments {
         s.setAccessibilityLabel(Some(&ns(name)));
         let me = objc2::rc::Weak::from_retained(&s);
         on_action(&s, move || {
-            if let Some(i) = me.load().and_then(|s| usize::try_from(s.selectedSegment()).ok()) {
+            let Some(s) = me.load() else { return };
+            let chosen = s.selectedSegment();
+            commit_typing(s.window());
+            s.setSelectedSegment(chosen);
+            if let Ok(i) = usize::try_from(chosen) {
                 on_change(i);
             }
         });
@@ -600,10 +599,15 @@ pub struct Popup(Retained<NSPopUpButton>);
 impl Popup {
     pub fn new<S: AsRef<str>>(name: &str, items: &[S], on_change: impl Fn(usize) + 'static) -> Self {
         let p = NSPopUpButton::new(mtm());
+        p.setBorderShape(NSControlBorderShape::Capsule);
         p.setAccessibilityLabel(Some(&ns(name)));
         let me = objc2::rc::Weak::from_retained(&p);
         on_action(&p, move || {
-            if let Some(i) = me.load().and_then(|p| usize::try_from(p.indexOfSelectedItem()).ok()) {
+            let Some(p) = me.load() else { return };
+            let chosen = p.indexOfSelectedItem();
+            commit_typing(p.window());
+            if let Ok(i) = usize::try_from(chosen) {
+                p.selectItemAtIndex(chosen);
                 on_change(i);
             }
         });
@@ -631,8 +635,22 @@ impl Popup {
         }
     }
 
+    /// A picture in front of an entry, and what it is like below its title.
+    pub fn describe(&self, i: usize, size: (f64, f64), draw: impl Fn(&super::Painter) + 'static, note: &str) {
+        let Some(m) = self.0.itemAtIndex(i as isize) else { return };
+        let picture = super::canvas::picture(size.0, size.1, draw);
+        // The menu and the button choose the color.
+        picture.setTemplate(true);
+        super::menu::show_image(&m, &picture);
+        m.setSubtitle(Some(&ns(note)));
+    }
+
     pub fn select(&self, i: usize) {
         self.0.selectItemAtIndex(i as isize);
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.numberOfItems() == 0
     }
 
     pub fn selected(&self) -> usize {
@@ -746,6 +764,168 @@ impl TextField {
     }
 }
 
+/// Finds the name for an entry, or the entry for a name.
+type Translate = Box<dyn Fn(&str) -> String>;
+
+struct TokenIvars {
+    on_commit: Box<dyn Fn(Vec<String>)>,
+    title: Translate,
+    entry: Translate,
+    /// Names to complete with.
+    known: Box<dyn Fn() -> Vec<String>>,
+    last: RefCell<Vec<String>>,
+    typing: Cell<bool>,
+}
+
+define_class!(
+    // SAFETY: NSObject has no rules for subclasses, and the class does not implement Drop.
+    #[unsafe(super(NSObject))]
+    #[thread_kind = MainThreadOnly]
+    #[name = "MouTokenDelegate"]
+    #[ivars = TokenIvars]
+    struct TokenDelegate;
+
+    // SAFETY: NSObjectProtocol has no rules to follow.
+    unsafe impl NSObjectProtocol for TokenDelegate {}
+
+    // SAFETY: the methods have the signatures of the protocol.
+    unsafe impl NSControlTextEditingDelegate for TokenDelegate {
+        #[unsafe(method(controlTextDidChange:))]
+        fn did_change(&self, _: &NSNotification) {
+            self.ivars().typing.set(true);
+        }
+
+        #[unsafe(method(controlTextDidEndEditing:))]
+        fn did_end(&self, n: &NSNotification) {
+            let i = self.ivars();
+            i.typing.set(false);
+            guard((), || {
+                let Some(f) = n.object().and_then(|o| o.downcast::<NSTokenField>().ok()) else { return };
+                let now = entries(&f);
+                if *i.last.borrow() != now {
+                    i.last.replace(now.clone());
+                    (i.on_commit)(now);
+                }
+            });
+        }
+    }
+
+    // SAFETY: the protocol has only optional methods.
+    unsafe impl NSTextFieldDelegate for TokenDelegate {}
+
+    // SAFETY: the methods have the signatures of the protocol.
+    unsafe impl NSTokenFieldDelegate for TokenDelegate {
+        #[unsafe(method_id(tokenField:displayStringForRepresentedObject:))]
+        fn title(&self, _: &NSTokenField, o: &AnyObject) -> Option<Retained<NSString>> {
+            guard(None, || Some(ns(&(self.ivars().title)(&o.downcast_ref::<NSString>()?.to_string()))))
+        }
+
+        #[unsafe(method_id(tokenField:editingStringForRepresentedObject:))]
+        fn editing(&self, _: &NSTokenField, o: &AnyObject) -> Option<Retained<NSString>> {
+            guard(None, || Some(ns(&o.downcast_ref::<NSString>()?.to_string())))
+        }
+
+        #[unsafe(method_id(tokenField:representedObjectForEditingString:))]
+        fn entry(&self, _: &NSTokenField, text: &NSString) -> Option<Retained<AnyObject>> {
+            guard(None, || {
+                let entry = ns(&(self.ivars().entry)(text.to_string().trim()));
+                Some(Retained::into_super(Retained::into_super(entry)))
+            })
+        }
+
+        #[unsafe(method_id(tokenField:completionsForSubstring:indexOfToken:indexOfSelectedItem:))]
+        fn completions(
+            &self,
+            _: &NSTokenField,
+            start: &NSString,
+            _: isize,
+            _: *mut isize,
+        ) -> Option<Retained<objc2_foundation::NSArray>> {
+            guard(None, || {
+                let start = start.to_string().to_lowercase();
+                let known = (self.ivars().known)();
+                let fits = known.iter().filter(|n| n.to_lowercase().starts_with(&start));
+                let fits: Vec<_> = fits.map(|n| ns(n)).collect();
+                let all = objc2_foundation::NSArray::from_retained_slice(&fits);
+                // SAFETY: an array of strings is an array of objects.
+                Some(unsafe { Retained::cast_unchecked(all) })
+            })
+        }
+    }
+);
+
+/// The entries of a token field.
+fn entries(f: &NSTokenField) -> Vec<String> {
+    let Some(all) = f.objectValue().and_then(|o| o.downcast::<objc2_foundation::NSArray>().ok()) else {
+        return vec![];
+    };
+    let texts = all.iter().filter_map(|o| Some(o.downcast_ref::<NSString>()?.to_string()));
+    texts.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect()
+}
+
+/// A list of things that have a name for people and another one for the file, such as apps.
+#[derive(Clone)]
+pub struct Tokens(Retained<NSTokenField>, Retained<TokenDelegate>);
+
+impl Tokens {
+    /// `title` finds the name of an entry, `entry` the entry for a name, and `known` lists names to complete with.
+    pub fn new(
+        name: &str,
+        placeholder: &str,
+        width: f64,
+        title: impl Fn(&str) -> String + 'static,
+        entry: impl Fn(&str) -> String + 'static,
+        known: impl Fn() -> Vec<String> + 'static,
+        on_commit: impl Fn(Vec<String>) + 'static,
+    ) -> Self {
+        let f = NSTokenField::new(mtm());
+        f.setPlaceholderString(Some(&ns(placeholder)));
+        f.setAccessibilityLabel(Some(&ns(name)));
+        // Grows with its content instead of hiding a part of it.
+        f.setPreferredMaxLayoutWidth(width);
+        f.widthAnchor().constraintEqualToConstant(width).setActive(true);
+        f.setContentCompressionResistancePriority_forOrientation(
+            1000.0,
+            NSLayoutConstraintOrientation::Vertical,
+        );
+        let d = TokenDelegate::alloc(mtm()).set_ivars(TokenIvars {
+            on_commit: Box::new(on_commit),
+            title: Box::new(title),
+            entry: Box::new(entry),
+            known: Box::new(known),
+            last: RefCell::default(),
+            typing: Cell::new(false),
+        });
+        // SAFETY: NSObject's `init` has this signature.
+        let d: Retained<TokenDelegate> = unsafe { msg_send![super(d), init] };
+        // SAFETY: the delegate implements the protocol, and `attach` keeps it alive.
+        unsafe {
+            let of_text: &ProtocolObject<dyn NSTokenFieldDelegate> = ProtocolObject::from_ref(&*d);
+            let () = msg_send![&f, setDelegate: of_text];
+        }
+        attach(&f, &d);
+        Self(f, d)
+    }
+
+    /// Shows a list, unless the user is typing in it.
+    pub fn set(&self, list: &[String]) {
+        let i = self.1.ivars();
+        if i.typing.get() || (*i.last.borrow() == list && entries(&self.0) == list) {
+            return;
+        }
+        i.last.replace(list.to_vec());
+        let all: Vec<_> = list.iter().map(|s| ns(s)).collect();
+        let all = objc2_foundation::NSArray::from_retained_slice(&all);
+        // SAFETY: a token field accepts an array of strings.
+        unsafe { self.0.setObjectValue(Some(&all)) };
+        self.0.invalidateIntrinsicContentSize();
+    }
+
+    pub fn view(&self) -> View {
+        View(Retained::into_super(Retained::into_super(Retained::into_super(self.0.clone()))))
+    }
+}
+
 /// Text that can be scrolled, selected, and copied, but not changed.
 #[derive(Clone)]
 pub struct TextArea {
@@ -762,7 +942,7 @@ impl TextArea {
             .expect("a scrollable text view contains a text view");
         text.setEditable(false);
         text.setAccessibilityLabel(Some(&ns(name)));
-        text.setFont(Some(&NSFont::monospacedSystemFontOfSize_weight(NSFont::smallSystemFontSize(), 0.0)));
+        text.setFont(Some(&font(Style::Code)));
         // With the 6 points around it on a card, the text begins where the other texts on the page do.
         text.setTextContainerInset(NSSize::new(8.0, 6.0));
         // SAFETY: the container belongs to the text view, which is alive.
@@ -775,12 +955,19 @@ impl TextArea {
         Self { scroll, text }
     }
 
-    /// Replaces the text. With `to_end`, the last line becomes visible.
-    pub fn set(&self, t: &str, to_end: bool) {
+    pub fn set(&self, t: &str) {
+        self.set_colored(t, |_| super::Ink::Text);
+    }
+
+    /// `ink` gives each line its color.
+    pub fn set_colored(&self, t: &str, ink: impl Fn(&str) -> super::Ink) {
         self.text.setString(&ns(t));
-        if to_end {
-            let end = t.encode_utf16().count();
-            self.text.scrollRangeToVisible(objc2_foundation::NSRange::new(end, 0));
+        let mut at = 0;
+        for line in t.split('\n') {
+            let n = line.encode_utf16().count();
+            let range = objc2_foundation::NSRange::new(at, n);
+            self.text.setTextColor_range(Some(&ink(line).color()), range);
+            at += n + 1;
         }
     }
 
@@ -837,12 +1024,14 @@ impl Recorder {
         });
         let button = NSButton::new(mtm());
         button.setBezelStyle(NSBezelStyle::Push);
+        button.setBorderShape(NSControlBorderShape::Capsule);
         button.setAccessibilityLabel(Some(&ns(name)));
         button.widthAnchor().constraintGreaterThanOrEqualToConstant(150.0).setActive(true);
         let on_record = Rc::new(on_record);
         let (weak, st) = (objc2::rc::Weak::from_retained(&button), state.clone());
         on_action(&button, move || {
             let Some(b) = weak.load() else { return };
+            commit_typing(b.window());
             if st.recording.get() {
                 st.stop(&b);
                 return;

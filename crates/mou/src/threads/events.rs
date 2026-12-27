@@ -44,6 +44,8 @@ pub enum Message {
     Natural(bool),
     /// Another window may be under the pointer although the pointer has not moved.
     Look,
+    /// How fast macOS repeats a key: the delay before the first repetition, and the time between two.
+    Repeat(Ns, Ns),
     Keys(KeyMap),
     Pressable(u32, bool),
     /// A special button that only the driver sees.
@@ -57,6 +59,8 @@ pub enum Message {
     /// Let go of everything, for example before sleep.
     ReleaseAll,
     Latency(Sender<Summary>),
+    /// The same as news, for whoever must not wait.
+    TellLatency,
     ButtonsIdle(Sender<bool>),
     /// Ends the thread. The answer comes when everything is released.
     Stop(Sender<()>),
@@ -83,6 +87,7 @@ impl Events {
         let _ = rx.recv_timeout(std::time::Duration::from_secs(2));
     }
 
+    /// Waits for the answer, so this is only for checks.
     pub fn latency(&self) -> Option<Summary> {
         let (tx, rx) = channel();
         self.send(Message::Latency(tx));
@@ -276,6 +281,7 @@ impl Worker {
             Message::Added(id, info) => self.engine.device_added(id, info),
             Message::Removed(id) => {
                 self.engine.device_removed(t, id);
+                self.lose_captured_buttons();
                 self.multipliers.remove(&id);
             }
             Message::Inputs(inputs) => self.inputs = inputs,
@@ -304,19 +310,22 @@ impl Worker {
                 self.capture.take_if(|c| c.is_over());
             }
             Message::Rehearse(ids) => self.rehearsal = Some(ids),
-            Message::ReleaseAll => self.engine.release_all(t, Release::Stop),
+            Message::ReleaseAll => {
+                self.engine.release_all(t, Release::Stop);
+                self.lose_captured_buttons();
+            }
+            Message::Repeat(delay, interval) => {
+                self.engine.set_repeat(RepeatTiming { delay, interval });
+            }
             Message::ButtonsIdle(tx) => {
                 let idle = self.capture.is_none() && self.held.is_empty() && self.engine.buttons_idle();
                 let _ = tx.send(idle);
                 return;
             }
             Message::Latency(tx) => {
-                let mut s = self.latency.summary();
-                s.interruptions = self.taps.as_ref().map_or(0, |t| {
-                    t.buttons.interruptions() + t.motion.interruptions() + t.keys.interruptions()
-                });
-                let _ = tx.send(s);
+                let _ = tx.send(self.latency_now());
             }
+            Message::TellLatency => (self.tell)(News::Latency(self.latency_now())),
             Message::Stop(tx) => {
                 self.set_active(false);
                 let _ = tx.send(());
@@ -325,13 +334,36 @@ impl Worker {
         self.finish();
     }
 
+    fn latency_now(&self) -> Summary {
+        let mut s = self.latency.summary();
+        s.interruptions = self
+            .taps
+            .as_ref()
+            .map_or(0, |t| t.buttons.interruptions() + t.motion.interruptions() + t.keys.interruptions());
+        s
+    }
+
+    fn lose_captured_buttons(&mut self) {
+        if let Some(c) = &mut self.capture {
+            c.lose_buttons();
+        }
+        self.capture.take_if(|c| c.is_over());
+    }
+
     fn configure(&mut self, c: Arc<Config>) {
         self.synthetic = c.general.change_synthetic_events;
-        self.uses.display = c.uses_displays();
+        let knew_display = std::mem::replace(&mut self.uses.display, c.uses_displays());
         self.uses.focus = c.rules.iter().any(|r| r.enabled && r.pointer.focus_follows_pointer == Some(true));
         let by_app = c.uses_apps();
         self.engine.set_config(c);
         self.uses.app = by_app || self.engine.needs_app();
+        if self.uses.display && !knew_display {
+            // Nobody has followed the pointer from display to display before.
+            if let Some(p) = post::pointer() {
+                self.set_pointer(p);
+            }
+            (self.tell)(News::Display(self.engine.context().display.clone()));
+        }
         self.look();
     }
 
@@ -381,10 +413,9 @@ impl Worker {
             self.active = false;
             return (self.tell)(News::NoTaps);
         };
-        buttons.enable(true);
+        // `finish` switches them on as far as they are needed.
         self.taps = Some(Taps { buttons, motion, keys });
         self.schedule_health();
-        self.look();
     }
 
     // ---- events ----
@@ -495,12 +526,7 @@ impl Worker {
     fn scale(&self, w: &mut WheelInput, d: DeviceId) -> bool {
         let Some((m, _)) = self.multipliers.get(&d) else { return false };
         for a in [&mut w.vertical, &mut w.horizontal] {
-            *a = AxisDelta {
-                notches: a.notches / m,
-                lines: a.lines / m,
-                whole: a.whole / m,
-                points: a.points / m,
-            };
+            *a = a.in_steps(*m);
         }
         true
     }
@@ -512,12 +538,15 @@ impl Worker {
             AxisOut { lines: a.lines.trunc() as i64, points: c.take(a.lines * 10.0), exact: a.lines }
         };
         let [cv, ch] = carry;
-        ScrollOut {
+        let out = ScrollOut {
             vertical: axis(w.vertical, cv),
             horizontal: axis(w.horizontal, ch),
             continuous: true,
             ..no_scroll(mods)
-        }
+        };
+        // AppKit does not do it for pixels.
+        let shift = mods.has(Mods::SHIFT) && w.vertical != AxisDelta::default();
+        if shift { out.sideways() } else { out }
     }
 
     fn control(&mut self, t: Ns, device: DeviceId, control: u16, down: bool) {
@@ -604,10 +633,25 @@ impl Worker {
         if self.tracing {
             self.traces.extend(self.engine.take_traces());
         }
+        let mut woke = false;
         if let Some(t) = &self.taps {
+            // With only a trackpad and no rule for it, events do not even pass through mou.
+            let needed = self.engine.is_needed()
+                || self.capture.is_some()
+                || self.tracing
+                || self.rehearsal.is_some()
+                || !self.held.is_empty()
+                || !self.engine.buttons_idle();
+            woke = needed && !t.buttons.is_enabled();
+            t.buttons.enable(needed);
             let watch_display = self.uses.display && self.displays.len() > 1;
-            t.motion.enable(self.engine.needs_motion() || self.uses.app || self.uses.focus || watch_display);
+            let motion = self.engine.needs_motion() || self.uses.app || self.uses.focus || watch_display;
+            t.motion.enable(needed && motion);
             t.keys.enable(!self.held.is_empty());
+        }
+        if woke {
+            // Nobody has followed the pointer meanwhile.
+            self.look();
         }
         let Some(timers) = &self.timers else { return };
         timers.deadline.set(self.engine.next_deadline());
@@ -670,14 +714,17 @@ impl Worker {
             return;
         }
         self.display = self.displays.iter().position(|d| d.frame.contains(p));
-        if self.uses.display || self.engine.context().display.is_none() {
-            let name = self.display.map(|d| Arc::from(self.displays[d].name.as_str()));
-            if self.uses.display && name != self.engine.context().display {
-                (self.tell)(News::Display(name.clone()));
-            }
-            let cx = Context { display: name, ..self.engine.context().clone() };
-            self.engine.set_context(cx);
+        // The engine always knows the display, because a rule for it can be added at any time.
+        let name = self.display.map(|d| self.displays[d].name.as_str());
+        if name == self.engine.context().display.as_deref() {
+            return;
         }
+        let name = name.map(Arc::from);
+        if self.uses.display {
+            (self.tell)(News::Display(name.clone()));
+        }
+        let cx = Context { display: name, ..self.engine.context().clone() };
+        self.engine.set_context(cx);
     }
 
     fn pointer_moved(&mut self, t: Ns, device: Option<DeviceId>) {
@@ -748,4 +795,43 @@ fn event(w: &Shared, e: &RawEvent<'_>) -> bool {
 const fn no_scroll(mods: Mods) -> ScrollOut {
     const NONE: AxisOut = AxisOut { lines: 0, points: 0, exact: 0.0 };
     ScrollOut { vertical: NONE, horizontal: NONE, continuous: false, phase: None, momentum: false, mods }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mou_core::types::Rect;
+    use std::sync::Mutex;
+
+    fn display(id: u32, name: &str, x: f64) -> Display {
+        let frame = Rect { x, y: 0.0, w: 100.0, h: 100.0 };
+        Display { id, name: name.into(), frame, usable: frame }
+    }
+
+    #[test]
+    fn a_rule_for_a_display_works_at_once() {
+        let told: Arc<Mutex<Vec<News>>> = Arc::default();
+        let t = told.clone();
+        let (actions, _a) = channel();
+        let (hover, _h) = channel();
+        let plain = Arc::new(Config::default());
+        let repeat = RepeatTiming { delay: 1, interval: 1 };
+        let w = Worker::new(plain, repeat, Arc::new(move |n| t.lock().unwrap().push(n)), actions, hover);
+        let mut w = w.borrow_mut();
+        // Far away from where the pointer of this Mac can be.
+        w.displays = vec![display(1, "A", 100_000.0), display(2, "B", 100_100.0)];
+        let (a, b) = (Point { x: 100_050.0, y: 50.0 }, Point { x: 100_150.0, y: 50.0 });
+        w.set_pointer(a);
+        w.set_pointer(b);
+        assert!(told.lock().unwrap().is_empty(), "no rule asks for it");
+        assert_eq!(w.engine.context().display.as_deref(), Some("B"));
+
+        let c = mou_core::config::parse("version = 1\n[[rule]]\nwhen.display = \"B\"\n").unwrap();
+        w.configure(Arc::new(c));
+        w.set_pointer(a);
+        w.set_pointer(b);
+        assert_eq!(w.engine.context().display.as_deref(), Some("B"));
+        let told = told.lock().unwrap();
+        assert!(matches!(told.last(), Some(News::Display(Some(d))) if **d == *"B"), "{told:?}");
+    }
 }

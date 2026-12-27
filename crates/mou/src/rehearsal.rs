@@ -419,10 +419,11 @@ impl Check {
     fn smooth(&mut self) {
         self.write_config(&config("scroll.vertical = { smooth = \"ease-in-out\" }"));
         let mut turned = vec![];
+        // Far from the pause that begins a new turn: there, a millisecond more or less changes the distance a lot.
         for _ in 0..10 {
             turned.push(time::now());
             rehearse::wheel(MOUSE, 1);
-            self.wait(50 * MS);
+            self.wait(30 * MS);
         }
         let steps: Vec<(Ns, f64)> = self
             .collect(2 * SEC)

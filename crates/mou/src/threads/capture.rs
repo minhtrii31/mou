@@ -24,6 +24,13 @@ impl Capture {
         self.done = true;
     }
 
+    /// The mouse is gone or the Mac goes to sleep, so the releases may never come. Waiting for them would swallow a later
+    /// one whose press has passed.
+    pub fn lose_buttons(&mut self) {
+        self.down.clear();
+        self.seen.clear();
+    }
+
     pub fn is_over(&self) -> bool {
         self.done && self.down.is_empty()
     }
@@ -40,6 +47,8 @@ impl Capture {
         match kind {
             Kind::Down { button, .. } => {
                 if self.done {
+                    // Its release was lost. This press passes, so the next release has to pass as well.
+                    self.down.retain(|b| b != button);
                     return pass;
                 }
                 if self.down.is_empty() {
@@ -167,6 +176,31 @@ mod tests {
             (up(Button::LEFT), n),
         ]);
         assert_eq!((t.as_deref(), p), (Some("cmd+left"), vec![true, true, false, false]));
+    }
+
+    #[test]
+    fn a_lost_release_never_costs_a_later_one() {
+        let (n, back) = (Mods::NONE, Button::BACK);
+        let mut c = Capture::default();
+        assert!(!c.handle(&down(back), n).pass);
+        c.cancel();
+        assert!(!c.is_over());
+        assert!(c.handle(&down(back), n).pass);
+        assert!(c.is_over() && c.handle(&up(back), n).pass);
+
+        // The mouse was unplugged while its button was down.
+        let mut c = Capture::default();
+        assert!(!c.handle(&down(back), n).pass);
+        c.lose_buttons();
+        assert!(c.handle(&up(back), n).pass);
+        assert!(!c.is_over(), "recording goes on");
+        assert!(!c.handle(&down(Button::MIDDLE), n).pass);
+        assert_eq!(c.handle(&up(Button::MIDDLE), n).trigger.unwrap().to_string(), "middle");
+        let mut c = Capture::default();
+        c.handle(&down(back), n);
+        c.cancel();
+        c.lose_buttons();
+        assert!(c.is_over());
     }
 
     #[test]

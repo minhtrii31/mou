@@ -1,12 +1,19 @@
-//! Connects controls with fields of a rule. A control shows the value of the selected rule, or the default
-//! if the rule leaves it open, and then has no reset button.
+//! Connects controls with fields of a rule. A control always shows the value that counts:
+//!
+//! - the rule's own one, with a button that takes it out of the rule,
+//! - otherwise the one from a rule above, with the name of that rule,
+//! - otherwise the default.
 
 use crate::app::{App, act, with};
 use mou_core::config::{Config, Rule};
+use mou_core::resolve::{Above, above};
 use mou_core::text::{number, t};
 use mou_core::tf;
-use mou_sys::ui::{Align, Button, Popup, Slider, Switch, TextField, View, disclosure, line, row};
-use std::cell::RefCell;
+use mou_core::types::DeviceKind;
+use mou_sys::ui::{
+    Align, Button, Disclosure, Label, Popup, Slider, Style, Switch, TextField, View, line, line_from, row,
+};
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 /// What the controls are updated from.
@@ -14,12 +21,54 @@ pub struct Cx<'a> {
     pub app: &'a App,
     pub config: &'a Config,
     pub selected: usize,
+    /// The chosen rule with nothing but its own settings.
+    pub own: Rule,
+    pub above: Above,
+    /// The settings that count where the rule applies: its own on top of those from above.
+    pub all: Rule,
 }
 
-impl Cx<'_> {
-    pub fn rule(&self) -> Rule {
-        self.config.rules.get(self.selected).cloned().unwrap_or_default()
+impl<'a> Cx<'a> {
+    pub fn new(app: &'a App, config: &'a Config, selected: usize) -> Self {
+        let own = config.rules.get(selected).cloned().unwrap_or_default();
+        let above = above(config, selected, kind_of(app, &own));
+        let mut all = above.settings.clone();
+        all.add_settings(&own);
+        Self { app, config, selected, own, above, all }
     }
+
+    /// The value that counts, if any rule sets one.
+    pub fn get<T: 'static>(&self, f: &Field<T>) -> Option<T> {
+        f.get(&self.all)
+    }
+
+    /// The name of the rule above that a value comes from. `None` if it is the rule's own, or the default.
+    pub fn source<T: 'static>(&self, f: &Field<T>) -> Option<String> {
+        if f.get(&self.own).is_some() {
+            return None;
+        }
+        self.origin(|r| f.get(r).is_some())
+    }
+
+    /// The name of the last rule above that sets something.
+    pub fn origin(&self, sets: impl Fn(&Rule) -> bool) -> Option<String> {
+        let rules = self.above.rules.iter().rev().filter_map(|i| Some((*i, self.config.rules.get(*i)?)));
+        rules.into_iter().find(|(_, r)| sets(r)).map(|(i, r)| rule_title(i, r))
+    }
+}
+
+/// What a rule is for: the kind of its device, and a mouse if it does not say.
+fn kind_of(app: &App, r: &Rule) -> DeviceKind {
+    let d = &r.when.device;
+    let connected = || app.mice().into_iter().find(|m| !d.is_empty() && d.matches(&m.info));
+    d.kind.or_else(|| connected().map(|m| m.info.kind)).unwrap_or(DeviceKind::Mouse)
+}
+
+/// What the chosen rule gets from the rules above it.
+pub fn settings_from_above(a: &App) -> Rule {
+    let config = a.config();
+    let i = a.interface.selected();
+    config.rules.get(i).map(|r| above(&config, i, kind_of(a, r)).settings).unwrap_or_default()
 }
 
 type Update = Box<dyn Fn(&Cx<'_>)>;
@@ -84,6 +133,12 @@ pub fn edit_rule(f: impl FnOnce(&mut Rule)) {
             }
         });
     });
+}
+
+/// The same, with what the rule gets from above.
+pub fn edit_rule_over(f: impl FnOnce(&mut Rule, &Rule)) {
+    let above = with(settings_from_above).unwrap_or_default();
+    edit_rule(|r| f(r, &above));
 }
 
 /// How a slider maps its position to a value.
@@ -165,20 +220,43 @@ impl Range {
 #[derive(Default)]
 pub struct Builder {
     updates: RefCell<Vec<Update>>,
+    /// Views whose controls change the config file.
+    editing: RefCell<Vec<View>>,
 }
 
 /// Runs whenever settings or state change.
-pub struct Updates(Vec<Update>);
+pub struct Updates {
+    all: Vec<Update>,
+    editing: Vec<View>,
+    locked: Cell<bool>,
+}
 
 impl Updates {
-    pub fn run(&self, cx: &Cx<'_>) {
-        self.0.iter().for_each(|u| u(cx));
+    /// With `locked`, the config file has a mistake and must not be written. The banner says so, and the controls are off.
+    pub fn run(&self, cx: &Cx<'_>, locked: bool) {
+        if self.locked.replace(locked) && !locked {
+            self.editing.iter().for_each(|v| v.set_all_enabled(true));
+        }
+        self.all.iter().for_each(|u| u(cx));
+        if locked {
+            self.editing.iter().for_each(|v| v.set_all_enabled(false));
+        }
     }
 }
 
 impl Builder {
     pub fn finish(self) -> Updates {
-        Updates(self.updates.into_inner())
+        Updates {
+            all: self.updates.into_inner(),
+            editing: self.editing.into_inner(),
+            locked: Cell::new(false),
+        }
+    }
+
+    /// Marks a view whose controls change the config file.
+    pub fn edits(&self, v: View) -> View {
+        self.editing.borrow_mut().push(v.clone());
+        v
     }
 
     pub fn on_update(&self, f: impl Fn(&Cx<'_>) + 'static) {
@@ -186,26 +264,44 @@ impl Builder {
     }
 
     /// The button that takes a setting out of the rule.
-    fn reset<T: 'static>(&self, name: &str, f: &Field<T>) -> View {
+    pub fn reset<T: 'static>(&self, name: &str, f: &Field<T>) -> View {
         let g = f.clone();
         let name = tf!("Take “{}” out of this rule", name);
-        let b = Button::symbol("arrow.uturn.backward", &name, move || g.store(None)).quiet();
+        let b = Button::symbol("arrow.counterclockwise", &name, move || g.store(None)).quiet();
         let (v, f) = (b.view(), f.clone());
-        self.on_update(move |cx| v.set_hidden(f.get(&cx.rule()).is_none()));
+        self.on_update(move |cx| v.set_hidden(f.get(&cx.own).is_none()));
         b.view()
     }
 
-    /// A row whose control sets one field.
-    fn setting<T: 'static>(&self, title: &str, note: &str, mut controls: Vec<View>, f: &Field<T>) -> View {
+    /// Says which rule above a value comes from.
+    pub fn from<T: 'static>(&self, f: &Field<T>) -> Label {
+        let l = Label::new("", Style::Note);
+        let (l2, f) = (l.clone(), f.clone());
+        self.on_update(move |cx| {
+            let from = cx.source(&f);
+            l2.view().set_hidden(from.is_none());
+            l2.set(&tf!("From “{}”", from.unwrap_or_default()));
+        });
+        l
+    }
+
+    /// A row whose controls set one field.
+    pub fn setting<T: 'static>(
+        &self,
+        title: &str,
+        note: &str,
+        mut controls: Vec<View>,
+        f: &Field<T>,
+    ) -> View {
         controls.insert(0, self.reset(title, f));
-        line(title, note, Some(row(8.0, Align::Center, controls)))
+        line_from(title, note, &self.from(f), row(8.0, Align::Center, controls))
     }
 
     pub fn toggle(&self, title: &str, note: &str, default: bool, f: &Field<bool>) -> View {
         let g = f.clone();
         let c = Switch::new(title, move |on| g.store(Some(on)));
         let (c2, g) = (c.clone(), f.clone());
-        self.on_update(move |cx| c2.set(g.get(&cx.rule()).unwrap_or(default)));
+        self.on_update(move |cx| c2.set(cx.get(&g).unwrap_or(default)));
         self.setting(title, note, vec![c.into()], f)
     }
 
@@ -218,7 +314,7 @@ impl Builder {
         self.number_or(name, r, f, |_| None)
     }
 
-    /// The same, with the value to show while the rule leaves it open.
+    /// The same, with the value to show while no rule sets it.
     pub fn number_or(
         &self,
         name: &str,
@@ -240,7 +336,7 @@ impl Builder {
         });
         let (s2, t2, g) = (s.clone(), field.clone(), f.clone());
         self.on_update(move |cx| {
-            let v = g.get(&cx.rule()).or_else(|| open(cx.app)).unwrap_or(r.default);
+            let v = cx.get(&g).or_else(|| open(cx.app)).unwrap_or(r.default);
             s2.set(r.position_of(v));
             s2.set_spoken(&r.text(v));
             t2.set(&r.text(v));
@@ -262,21 +358,51 @@ impl Builder {
         let p = Popup::new(title, &titles, move |i| g.store(v.get(i).cloned()));
         let (p2, g) = (p.clone(), f.clone());
         self.on_update(move |cx| {
-            let now = g.get(&cx.rule()).unwrap_or_else(|| default.clone());
+            let now = cx.get(&g).unwrap_or_else(|| default.clone());
             p2.select(values.iter().position(|v| *v == now).unwrap_or(0));
         });
         self.setting(title, note, vec![p.into()], f)
     }
 }
 
+impl Builder {
+    /// Like [`fold`], and open at first for every rule where `used` finds something.
+    pub fn fold(
+        &self,
+        title: &str,
+        note: &str,
+        used: impl Fn(&Rule) -> bool + 'static,
+        rows: Vec<View>,
+    ) -> Vec<View> {
+        let (out, show) = folding(title, note, rows);
+        let shown: Cell<Option<usize>> = Cell::new(None);
+        self.on_update(move |cx| {
+            if shown.replace(Some(cx.selected)) != Some(cx.selected) {
+                show(used(&cx.all));
+            }
+        });
+        out
+    }
+}
+
 /// A row that shows and hides the rows below it. Rare settings stay out of the way like this.
 pub fn fold(title: &str, note: &str, open: bool, rows: Vec<View>) -> Vec<View> {
-    rows.iter().for_each(|r| r.set_hidden(!open));
-    let all = rows.clone();
-    let b = disclosure(title, open, move |open| all.iter().for_each(|r| r.set_hidden(!open)));
-    let mut out = vec![line(title, note, Some(b))];
-    out.extend(rows);
+    let (out, show) = folding(title, note, rows);
+    show(open);
     out
+}
+
+fn folding(title: &str, note: &str, rows: Vec<View>) -> (Vec<View>, impl Fn(bool) + 'static + use<>) {
+    let all = rows.clone();
+    let hide = move |open: bool| all.iter().for_each(|r| r.set_hidden(!open));
+    let hide2 = hide.clone();
+    let b = Disclosure::new(title, hide);
+    let mut out = vec![line(title, note, Some(b.view()))];
+    out.extend(rows);
+    (out, move |open| {
+        b.set(open);
+        hide2(open);
+    })
 }
 
 pub fn rule_title(i: usize, r: &Rule) -> String {

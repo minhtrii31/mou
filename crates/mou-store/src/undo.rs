@@ -89,7 +89,7 @@ pub fn apply_pointer(
 /// A setting of the journal in words.
 pub fn setting_name(s: &str) -> String {
     match s {
-        "speed" => t("pointer speed").into(),
+        "resolution" => t("pointer speed").into(),
         "acceleration" => t("pointer acceleration").into(),
         "linear" => t("switch for pointer acceleration").into(),
         "dpi" => t("sensor resolution").into(),
@@ -291,6 +291,13 @@ mod tests {
         let d = Fake::new();
         assert!(apply_pointer(&mut j, &d, 7, FAST).is_err());
         assert_eq!(d.now(), [400, 0, 45]);
+    }
+
+    #[test]
+    fn every_pointer_setting_has_a_name_for_people() {
+        for p in Property::ALL {
+            assert_ne!(setting_name(p.name()), p.name());
+        }
     }
 
     #[test]

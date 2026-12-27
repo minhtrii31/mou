@@ -22,6 +22,11 @@ pub fn run_for(timeout: Ns) {
     CFRunLoop::run_in_mode(mode, timeout as f64 / 1e9, true);
 }
 
+/// Frees what macOS puts aside during `f` right after it, and not only with the next event.
+pub fn tidily<T>(f: impl FnOnce() -> T) -> T {
+    objc2::rc::autoreleasepool(|_| f())
+}
+
 /// Deliver work that may open a modal dialog outside the main dispatch queue. This leaves
 /// the queue free for mouse status, wake and termination requests while the dialog is visible.
 pub fn on_main_loop(f: impl FnOnce() + Send + 'static) {

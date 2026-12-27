@@ -10,7 +10,7 @@ use crate::types::{DeviceId, Dir, MS, Mods, Ns};
 use crate::wheel::WheelObserver;
 
 /// CoreGraphics converts between lines and points with this factor.
-const POINTS_PER_LINE: f64 = 10.0;
+pub(super) const POINTS_PER_LINE: f64 = 10.0;
 /// Pixel input that counts as one notch for actions.
 const STEP_POINTS: f64 = 32.0;
 /// Actions like "next space" run at most this often from the wheel.
@@ -144,6 +144,14 @@ impl WheelInput {
 impl Engine {
     pub(super) fn wheel(&mut self, ev: &Event, w: WheelInput) -> Verdict {
         let set = self.settings(ev.device);
+        if w.fingers {
+            // The hand is on the trackpad now. What the wheel of a mouse left behind must not mix with it.
+            self.stop_flows(None);
+            self.end_touches(ev.t, true);
+            if self.auto.as_ref().is_some_and(super::buttons::Auto::is_running) {
+                self.stop_auto();
+            }
+        }
         if w.gesture {
             // From a trackpad: keep it as it is, except for direction and speed.
             let (v, h) = (&set.vertical, &set.horizontal);
@@ -223,6 +231,15 @@ impl Engine {
 
         // 3. Direction, distance, and curve.
         let axes = [&set.vertical, &set.horizontal];
+        // With Shift, AppKit turns a vertical wheel sideways, but not if the event counts in pixels. Whoever
+        // makes pixels of it has to turn it as well.
+        let sideways = m.mods.has(Mods::SHIFT) && !w.continuous && input[0] != AxisDelta::default();
+        match input.map(|d| d != AxisDelta::default()) {
+            _ if sideways => self.leave_axis(ev.device, 0, axes[0].smooth.is_some()),
+            [true, false] => self.leave_axis(ev.device, 1, axes[0].smooth.is_some()),
+            [false, true] => self.leave_axis(ev.device, 0, axes[1].smooth.is_some()),
+            _ => {}
+        }
         let untouched = (0..2).all(|i| axes[i].is_neutral() || input[i] == AxisDelta::default());
         if untouched && !m.switch && m.speed == 1.0 && m.mods == ev.mods {
             return Verdict::Pass;
@@ -232,14 +249,15 @@ impl Engine {
         let mut continuous = w.continuous;
         let mut in_place = false;
         for i in 0..2 {
-            if input[i] == AxisDelta::default() {
+            if input[i] == AxisDelta::default() || (sideways && i == 1) {
                 continue;
             }
             let a = axes[i];
             if let Some(style) = a.smooth {
                 let sign = if a.reverse { -1.0 } else { 1.0 };
-                let amount = if w.continuous { input[i].points } else { input[i].whole * LINE_INPUT };
-                let drive = state.drive[i].get_or_insert_with(|| Drive::new(style));
+                let amount = if w.continuous { input[i].points } else { input[i].whole_lines() * LINE_INPUT };
+                let to = if sideways { 1 } else { i };
+                let drive = state.drive[to].get_or_insert_with(|| Drive::new(style));
                 drive.set_style(style);
                 drive.push(ev.t, amount * m.speed * sign);
                 state.mods = m.mods;
@@ -253,7 +271,14 @@ impl Engine {
                 * if a.reverse { -1.0 } else { 1.0 };
             in_place = true;
             out[i] = match a.distance {
-                Distance::System => state.scaled(i, input[i], gain),
+                Distance::System if w.continuous => state.scaled(i, input[i], gain),
+                Distance::System => {
+                    // Even the slowest notch has a whole line, which some programs read.
+                    let (exact, whole) = (input[i].lines, input[i].whole_lines());
+                    let lines = if exact.abs() > whole.abs() { exact } else { whole };
+                    let lines = state.lines[i].take(lines * gain);
+                    AxisOut { lines, ..state.exact(i, input[i], gain) }
+                }
                 Distance::Lines(n) => {
                     let lines = notches[i] * n * gain;
                     AxisOut {
@@ -274,14 +299,15 @@ impl Engine {
             };
         }
         if in_place {
-            Verdict::Scroll(ScrollOut {
+            let out = ScrollOut {
                 vertical: out[0],
                 horizontal: out[1],
                 continuous,
                 phase: None,
                 momentum: false,
                 mods: m.mods,
-            })
+            };
+            Verdict::Scroll(if sideways && continuous { out.sideways() } else { out })
         } else {
             Verdict::Drop
         }
@@ -368,6 +394,17 @@ impl Engine {
         }
     }
 
+    /// The wheel turns the other way now: what is left on axis `i` would move the page diagonally.
+    fn leave_axis(&mut self, device: Option<DeviceId>, i: usize, goes_on: bool) {
+        let Some(w) = self.wheels.get_mut(&device) else { return };
+        let Some(d) = w.drive[i].as_mut().filter(|d| d.is_active()) else { return };
+        d.stop();
+        (w.smooth.points[i], w.smooth.lines[i]) = Default::default();
+        if !goes_on && !w.drives() {
+            self.effects.extend(w.close());
+        }
+    }
+
     /// Produces the scrolling for a display frame shown at `t`.
     pub fn on_frame(&mut self, t: Ns) {
         self.auto_frame(t);
@@ -407,6 +444,14 @@ impl Engine {
     }
 }
 
+impl ScrollOut {
+    /// What AppKit makes of a vertical wheel while Shift is down, if the event counts in lines.
+    #[must_use]
+    pub fn sideways(self) -> Self {
+        Self { vertical: AxisOut::default(), horizontal: self.vertical, ..self }
+    }
+}
+
 impl WheelState {
     /// Ends the movement that apps know about.
     fn close(&mut self) -> Option<Effect> {
@@ -426,11 +471,12 @@ impl WheelState {
 
 impl WheelState {
     fn scaled(&mut self, i: usize, d: AxisDelta, k: f64) -> AxisOut {
-        AxisOut {
-            lines: self.lines[i].take(d.lines * k),
-            points: self.points[i].take(d.points * k),
-            exact: d.lines * k,
-        }
+        AxisOut { lines: self.lines[i].take(d.lines * k), ..self.exact(i, d, k) }
+    }
+
+    /// Without the whole lines.
+    fn exact(&mut self, i: usize, d: AxisDelta, k: f64) -> AxisOut {
+        AxisOut { lines: 0, points: self.points[i].take(d.points * k), exact: d.lines * k }
     }
 }
 

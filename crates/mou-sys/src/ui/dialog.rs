@@ -1,9 +1,10 @@
 //! Questions, file dialogs, and the clipboard.
 
 use super::{View, mtm, ns};
+use objc2::rc::Retained;
 use objc2_app_kit::{
     NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSModalResponseOK, NSOpenPanel,
-    NSPasteboard, NSPasteboardTypeString, NSSavePanel,
+    NSPasteboard, NSPasteboardTypeString, NSSavePanel, NSWindow, NSWindowStyleMask,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use std::path::PathBuf;
@@ -11,7 +12,10 @@ use std::path::PathBuf;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Answer(pub usize);
 
-/// Asks a question and waits. The first button is the default. Returns the index of the chosen button.
+/// Asks a question on the window that is in front, and waits. Returns the index of the chosen button.
+///
+/// The first button is the one that Return presses, unless the question is critical: what cannot be taken back has to be
+/// clicked. Among several buttons, the last one is what Escape and an interrupted question mean.
 pub fn alert(
     title: &str,
     text: &str,
@@ -38,10 +42,14 @@ impl Answer {
         if critical {
             a.setAlertStyle(NSAlertStyle::Critical);
         }
+        let safe = cancel.or((buttons.len() > 1).then(|| buttons.len() - 1));
         for (i, b) in buttons.iter().enumerate() {
             let button = a.addButtonWithTitle(&ns(b));
-            if cancel == Some(i) {
+            if safe == Some(i) {
                 button.setKeyEquivalent(&ns("\u{1b}"));
+            } else if i == 0 && critical && buttons.len() > 1 {
+                button.setHasDestructiveAction(true);
+                button.setKeyEquivalent(&ns(""));
             }
         }
         if let Some((v, w, h)) = extra {
@@ -52,13 +60,65 @@ impl Answer {
         NSApplication::sharedApplication(mtm()).activate();
         #[cfg(feature = "update-test")]
         let _timer = test_answer(&a, cancel);
-        Self::from_response(a.runModal(), buttons.len(), cancel.unwrap_or(0))
+        #[cfg(debug_assertions)]
+        let _picture = picture(&a);
+        Self::from_response(run(&a), buttons.len(), safe.unwrap_or(0))
     }
 
     fn from_response(response: isize, count: usize, fallback: usize) -> Self {
         let choice = response.checked_sub(NSAlertFirstButtonReturn).and_then(|r| usize::try_from(r).ok());
         Self(choice.filter(|&i| i < count).unwrap_or(fallback))
     }
+}
+
+/// Shows the question as a sheet of the window it belongs to, or alone if there is none.
+fn run(a: &NSAlert) -> isize {
+    let app = NSApplication::sharedApplication(mtm());
+    let Some(w) = front(&app) else { return a.runModal() };
+    let done = block2::RcBlock::new(|response: isize| {
+        NSApplication::sharedApplication(mtm()).stopModalWithCode(response);
+    });
+    a.beginSheetModalForWindow_completionHandler(&w, Some(&done));
+    // SAFETY: the window of an alert exists as long as the alert.
+    app.runModalForWindow(&a.window())
+}
+
+/// The window that the user is working in, or the last sheet on it.
+fn front(app: &NSApplication) -> Option<Retained<NSWindow>> {
+    let usable = |w: &Retained<NSWindow>| {
+        w.isVisible() && !w.isMiniaturized() && w.styleMask().contains(NSWindowStyleMask::Titled)
+    };
+    let mut w = app.keyWindow().or_else(|| app.mainWindow()).filter(usable)?;
+    while let Some(sheet) = w.attachedSheet() {
+        w = sheet;
+    }
+    Some(w)
+}
+
+/// Takes a picture of the question and cancels it, for checking the interface during development.
+#[cfg(debug_assertions)]
+fn picture(a: &Retained<NSAlert>) -> Option<crate::runloop::Timer> {
+    let file = PathBuf::from(std::env::var_os("MOU_SNAPSHOTS")?).join(PICTURE.take()?);
+    let a = a.clone();
+    let timer = crate::runloop::Timer::new(move || {
+        super::window::snapshot(&a.window(), &file);
+        let last = a.buttons().count() - 1;
+        // SAFETY: an alert has at least one button, which accepts a click without a sender.
+        unsafe { a.buttons().objectAtIndex(last).performClick(None) };
+    });
+    timer.set(Some(crate::time::now() + 900 * mou_core::types::MS));
+    Some(timer)
+}
+
+#[cfg(debug_assertions)]
+thread_local! {
+    static PICTURE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// The next question is only drawn into this file of the folder for snapshots, and then canceled.
+#[cfg(debug_assertions)]
+pub fn picture_next(file: &str) {
+    PICTURE.set(Some(file.into()));
 }
 
 /// Exercise the real controls in the modal run loop of the isolated test app.

@@ -33,6 +33,17 @@ pub fn macos_version() -> (u32, u32) {
     (v.majorVersion as u32, v.minorVersion as u32)
 }
 
+/// How many instructions this process has executed. Unlike the time, this does not depend on which kind of core it ran on.
+#[cfg(debug_assertions)]
+pub fn instructions() -> u64 {
+    // SAFETY: as in `resources`.
+    unsafe {
+        let mut u: libc::rusage_info_v4 = std::mem::zeroed();
+        libc::proc_pid_rusage(libc::getpid(), libc::RUSAGE_INFO_V4, (&raw mut u).cast());
+        u.ri_instructions
+    }
+}
+
 /// Memory that only this process uses, in bytes, and the CPU time it has used so far.
 pub fn resources() -> (u64, Ns) {
     // SAFETY: both calls only fill the buffers of the right type that are passed; all zeroes is a valid

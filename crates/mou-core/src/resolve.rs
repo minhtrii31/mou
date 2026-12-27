@@ -7,7 +7,7 @@ use crate::config::{
 };
 use crate::curve::Style;
 use crate::trigger::Trigger;
-use crate::types::{AppInfo, Button, DeviceInfo, MS, Ns};
+use crate::types::{AppInfo, Button, DeviceInfo, DeviceKind, MS, Ns};
 use std::sync::Arc;
 
 /// Everything besides the device that rules can depend on.
@@ -178,6 +178,73 @@ pub fn resolve(config: &Config, device: Option<&DeviceInfo>, cx: &Context) -> Re
     }
 }
 
+/// What a rule gets from the rules above it, for editing it.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Above {
+    /// Indexes of the rules above that always apply together with it, in order.
+    pub rules: Vec<usize>,
+    /// Their settings, combined. Name and conditions are empty.
+    pub settings: Rule,
+}
+
+/// Whether `general` holds whenever `special` does, for a device of this kind.
+fn covers(general: &When, special: &When, kind: DeviceKind) -> bool {
+    fn same<T: PartialEq>(general: &Option<T>, special: &Option<T>) -> bool {
+        general.is_none() || general == special
+    }
+    let app = |s: &String| {
+        general.app.iter().any(|g| match g.strip_suffix('*') {
+            Some(start) => s.get(..start.len()).is_some_and(|s| s.eq_ignore_ascii_case(start)),
+            None => g.eq_ignore_ascii_case(s),
+        })
+    };
+    let (g, s) = (&general.device, &special.device);
+    same(&general.profile, &special.profile)
+        && g.kind.is_none_or(|k| k == s.kind.unwrap_or(kind))
+        && same(&g.vendor, &s.vendor)
+        && same(&g.product, &s.product)
+        && same(&g.name, &s.name)
+        && same(&g.serial, &s.serial)
+        && same(&g.port, &s.port)
+        && (general.app.is_empty() || (!special.app.is_empty() && special.app.iter().all(app)))
+        && (general.display.is_empty()
+            || (!special.display.is_empty() && special.display.iter().all(|d| general.display.contains(d))))
+}
+
+impl Rule {
+    /// Puts the settings of a later rule on top of the ones here.
+    pub fn add_settings(&mut self, later: &Self) {
+        self.scroll.merge(&later.scroll);
+        self.pointer.merge(&later.pointer);
+        self.buttons.merge(&later.buttons);
+        self.hardware.merge(&later.hardware);
+    }
+}
+
+/// What the rule at `index` gets from above. A rule above counts only if it applies wherever this one does. `kind` is what
+/// the rule is looked at for if it does not say it itself.
+pub fn above(config: &Config, index: usize, kind: DeviceKind) -> Above {
+    let mut out = Above::default();
+    let Some(rule) = config.rules.get(index) else { return out };
+    // As in `resolve`: a rule that starts over keeps only what is stored in the mouse.
+    let start_over = |out: &mut Above| {
+        out.rules.clear();
+        out.settings = Rule { hardware: out.settings.hardware.clone(), ..Rule::default() };
+    };
+    let rules = config.rules[..index].iter().enumerate();
+    for (i, r) in rules.filter(|(_, r)| r.enabled && covers(&r.when, &rule.when, kind)) {
+        if r.start_over {
+            start_over(&mut out);
+        }
+        out.rules.push(i);
+        out.settings.add_settings(r);
+    }
+    if rule.start_over {
+        start_over(&mut out);
+    }
+    out
+}
+
 /// Picks the profile: a manual choice wins, then the app in front, then none.
 pub fn active_profile(
     config: &Config,
@@ -208,7 +275,6 @@ pub fn next_profile(config: &Config, manual: Option<&str>) -> Option<String> {
 mod tests {
     use super::*;
     use crate::config::parse;
-    use crate::types::DeviceKind;
 
     fn device(kind: DeviceKind, vendor: u32, product: u32, serial: Option<&str>) -> DeviceInfo {
         DeviceInfo {
@@ -313,6 +379,51 @@ scroll.vertical.reverse = false
         assert!(resolve(&c, Some(&device(DeviceKind::Mouse, 1, 2, Some("A"))), &cx).vertical.reverse);
         assert!(!resolve(&c, Some(&device(DeviceKind::Mouse, 1, 2, Some("B"))), &cx).vertical.reverse);
         assert!(!resolve(&c, Some(&device(DeviceKind::Mouse, 1, 2, None)), &cx).vertical.reverse);
+    }
+
+    #[test]
+    fn a_rule_knows_what_it_gets_from_above() {
+        let c = parse(
+            r#"
+[[rule]]
+when.device = { kind = "mouse" }
+scroll.vertical = { reverse = true, speed = 2.0 }
+hardware.dpi = 800
+[[rule]]
+when = { app = "com.apple.*", device = { kind = "mouse" } }
+scroll.vertical.speed = 3.0
+[[rule]]
+when = { app = "com.apple.Safari", device = { kind = "mouse" } }
+[[rule]]
+when.app = ["com.apple.Safari", "org.other"]
+[[rule]]
+when.device.kind = "trackpad"
+[[rule]]
+enabled = false
+[[rule]]
+start-over = true
+when.device.kind = "mouse"
+"#,
+        )
+        .unwrap();
+        let get = |i| {
+            let a = above(&c, i, DeviceKind::Mouse);
+            let v = a.settings.scroll.vertical.unwrap_or_default();
+            (a.rules, v.reverse, v.speed, a.settings.hardware.dpi)
+        };
+        assert_eq!(get(0), (vec![], None, None, None));
+        assert_eq!(get(1), (vec![0], Some(true), Some(2.0), Some(800)));
+        assert_eq!(get(2), (vec![0, 1], Some(true), Some(3.0), Some(800)));
+        assert_eq!(get(3), (vec![0], Some(true), Some(2.0), Some(800)), "one of its apps is another one");
+        assert_eq!(get(4), (vec![], None, None, None));
+        assert_eq!(get(6), (vec![], None, None, Some(800)));
+        assert_eq!(above(&c, 99, DeviceKind::Mouse), Above::default());
+        // Rules above that surely apply lead to the same result as resolving.
+        let cx = Context { app: Some(app("com.apple.Safari")), ..Default::default() };
+        let mut c = c.clone();
+        c.rules.truncate(3);
+        let real = resolve(&c, Some(&device(DeviceKind::Mouse, 1, 2, None)), &cx);
+        assert_eq!((Some(real.vertical.reverse), Some(real.vertical.speed)), (get(2).1, get(2).2));
     }
 
     #[test]

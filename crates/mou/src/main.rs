@@ -1,11 +1,10 @@
 //! Starts mou.
 #![forbid(unsafe_code)]
 
-use mou::app::{self, on_event};
+use mou::app::on_event;
 use mou::rehearsal;
 use mou_store::Paths;
 use mou_sys::{signal, ui};
-use std::path::PathBuf;
 use std::time::Duration;
 
 /// Makes sure that only one mou changes events. The lock is on the data folder itself, so it leaves no file.
@@ -117,7 +116,7 @@ fn main() {
         [mou::update::RELAUNCH] => {}
         ["--help" | "-h"] => return println!("{HELP}"),
         // macOS adds options of its own, which start with a single dash.
-        [o, ..] if o.starts_with("--") && *o != OPENED => {
+        [o, ..] if o.starts_with("--") && ![OPENED, mou::ui::AGAIN].contains(o) => {
             eprintln!("{HELP}");
             std::process::exit(2);
         }
@@ -147,15 +146,17 @@ fn main() {
         return;
     }
     // Both switches exist for automated checks and do nothing in a normal start.
-    let snapshots = std::env::var_os("MOU_SNAPSHOTS").filter(|_| development).map(PathBuf::from);
+    #[cfg(debug_assertions)]
+    let snapshots = std::env::var_os("MOU_SNAPSHOTS").filter(|_| development).map(std::path::PathBuf::from);
     let rehearse = development && std::env::var_os("MOU_REHEARSE").is_some();
     ui::run(move |e| {
         on_event(e);
         if e == ui::Event::Started && rehearse {
             rehearsal::start();
         }
+        #[cfg(debug_assertions)]
         if let (ui::Event::Started, Some(folder)) = (e, &snapshots) {
-            app::with(|a| a.interface.snapshots(a, folder));
+            mou::app::with(|a| a.interface.snapshots(a, folder));
             ui::quit();
         }
     });

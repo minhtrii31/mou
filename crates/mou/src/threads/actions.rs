@@ -196,8 +196,41 @@ impl Runner {
                 (self.tell)(News::Pause);
                 Ok(())
             }
-            // Keys and everything that has to do with the mouse itself: the engine does it.
-            _ => Ok(()),
+            // Keys and everything that has to do with the mouse itself: the engine does it. All of them are named, so that
+            // a new command cannot be forgotten here.
+            C::NextApp
+            | C::PreviousApp
+            | C::FullScreen
+            | C::HideApp
+            | C::ZoomIn
+            | C::ZoomOut
+            | C::PinchIn
+            | C::PinchOut
+            | C::RotateLeft
+            | C::RotateRight
+            | C::GoBack
+            | C::GoForward
+            | C::NextTab
+            | C::PreviousTab
+            | C::NewTab
+            | C::CloseTab
+            | C::ReopenTab
+            | C::Reload
+            | C::PageTop
+            | C::PageEnd
+            | C::Copy
+            | C::Paste
+            | C::PastePlain
+            | C::Cut
+            | C::Undo
+            | C::Redo
+            | C::SelectAll
+            | C::Find
+            | C::Save
+            | C::Emoji
+            | C::LockScreen
+            | C::DragLock
+            | C::SlowPointer => Ok(()),
         }
     }
 

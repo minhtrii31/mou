@@ -1,24 +1,26 @@
 //! The main window: a sidebar with pages, a toolbar, and the page itself.
 
+use super::controls::{font, symbol_image};
 use super::layout::pin;
-use super::{Tab, Target, View, Window, attach, mtm, ns};
+use super::table::Cell;
+use super::{Ink, Style, Tab, Target, View, Window, attach, mtm, ns};
 use crate::guard::guard;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
 use objc2_app_kit::{
-    NSAccessibility, NSColor, NSControlTextEditingDelegate, NSFont, NSFontWeightSemibold, NSImage,
-    NSImageSymbolConfiguration, NSImageView, NSScrollView, NSSplitViewController, NSSplitViewItem,
-    NSSplitViewItemAccessoryViewController, NSTableCellView, NSTableColumn, NSTableView,
-    NSTableViewDataSource, NSTableViewDelegate, NSTableViewRowSizeStyle, NSTableViewStyle, NSTextField,
-    NSToolbar, NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
-    NSToolbarSidebarTrackingSeparatorItemIdentifier, NSView, NSViewController, NSWindowStyleMask,
-    NSWindowToolbarStyle,
+    NSAccessibility, NSAnimatablePropertyContainer, NSControlTextEditingDelegate, NSImage, NSImageView,
+    NSLineBreakMode, NSScrollView, NSSplitView, NSSplitViewController, NSSplitViewItem,
+    NSSplitViewItemAccessoryViewController, NSTableColumn, NSTableView, NSTableViewDataSource,
+    NSTableViewDelegate, NSTableViewRowSizeStyle, NSTableViewStyle, NSTextField, NSToolbar,
+    NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
+    NSToolbarSidebarTrackingSeparatorItemIdentifier, NSToolbarToggleSidebarItemIdentifier, NSView,
+    NSViewController, NSWindowStyleMask, NSWindowToolbarStyle,
 };
 use objc2_foundation::{
     NSArray, NSEdgeInsets, NSIndexSet, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString,
 };
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell as Flag, RefCell};
 
 /// Called with the ID of a page.
 type OnPage = Box<dyn Fn(&'static str)>;
@@ -49,7 +51,7 @@ struct Ivars {
     tools: Vec<(&'static str, Retained<NSToolbarItem>)>,
     on_page: RefCell<Option<OnPage>>,
     /// Set while the program itself changes the selection.
-    quiet: Cell<bool>,
+    quiet: Flag<bool>,
 }
 
 define_class!(
@@ -89,14 +91,6 @@ define_class!(
                     Entry::Page(t) => page_cell(t),
                 })
             })
-        }
-
-        #[unsafe(method(tableView:heightOfRow:))]
-        fn height(&self, _: &NSTableView, row: NSInteger) -> f64 {
-            match self.entry(row) {
-                Some(Entry::Header(_)) => HEADER,
-                _ => ROW,
-            }
         }
 
         #[unsafe(method(tableView:isGroupRow:))]
@@ -154,6 +148,7 @@ impl Source {
         // SAFETY: reads constants of the framework.
         let mut ids = unsafe {
             vec![
+                ns_copy(NSToolbarToggleSidebarItemIdentifier),
                 ns_copy(NSToolbarSidebarTrackingSeparatorItemIdentifier),
                 ns_copy(NSToolbarFlexibleSpaceItemIdentifier),
             ]
@@ -167,61 +162,57 @@ fn ns_copy(s: &NSString) -> Retained<NSString> {
     ns(&s.to_string())
 }
 
-fn header_cell(title: &str) -> Retained<NSView> {
-    let cell = NSTableCellView::new(mtm());
-    let l = NSTextField::labelWithString(&ns(title), mtm());
-    // SAFETY: reads a constant of the framework.
-    l.setFont(Some(&NSFont::systemFontOfSize_weight(12.0, unsafe { NSFontWeightSemibold })));
-    l.setTextColor(Some(&NSColor::secondaryLabelColor()));
-    l.setTranslatesAutoresizingMaskIntoConstraints(false);
-    cell.addSubview(&l);
+fn cell_with(label: &NSTextField, symbol: Option<&NSImageView>) -> Retained<Cell> {
+    let cell = Cell::new(Ink::Accent);
+    label.setLineBreakMode(NSLineBreakMode::ByTruncatingTail);
+    label.setTranslatesAutoresizingMaskIntoConstraints(false);
+    cell.addSubview(label);
     // SAFETY: the label is a subview of the cell, which keeps it alive.
-    unsafe { cell.setTextField(Some(&l)) };
-    for c in [
-        // Above the symbols.
-        l.leadingAnchor().constraintEqualToAnchor_constant(&cell.leadingAnchor(), 20.0),
-        l.trailingAnchor().constraintLessThanOrEqualToAnchor(&cell.trailingAnchor()),
-        // Close to its own pages, away from the group above.
-        l.bottomAnchor().constraintEqualToAnchor_constant(&cell.bottomAnchor(), -6.0),
-    ] {
-        c.setActive(true);
+    unsafe { cell.setTextField(Some(label)) };
+    let mut all = vec![
+        label.centerYAnchor().constraintEqualToAnchor(&cell.centerYAnchor()),
+        label.trailingAnchor().constraintLessThanOrEqualToAnchor_constant(&cell.trailingAnchor(), -2.0),
+    ];
+    match symbol {
+        Some(i) => {
+            i.setTranslatesAutoresizingMaskIntoConstraints(false);
+            cell.addSubview(i);
+            // SAFETY: the image is a subview of the cell, which keeps it alive.
+            unsafe { cell.setImageView(Some(i)) };
+            all.extend([
+                i.centerXAnchor().constraintEqualToAnchor_constant(&cell.leadingAnchor(), 13.0),
+                i.centerYAnchor().constraintEqualToAnchor(&cell.centerYAnchor()),
+                label.leadingAnchor().constraintEqualToAnchor_constant(&cell.leadingAnchor(), 31.0),
+            ]);
+        }
+        None => all.push(label.leadingAnchor().constraintEqualToAnchor_constant(&cell.leadingAnchor(), 4.0)),
     }
-    Retained::into_super(cell)
+    all.iter().for_each(|c| c.setActive(true));
+    cell.paint();
+    cell
+}
+
+/// The table gives a header its look.
+fn header_cell(title: &str) -> Retained<NSView> {
+    let l = NSTextField::labelWithString(&ns(title), mtm());
+    Retained::into_super(Retained::into_super(cell_with(&l, None)))
 }
 
 fn page_cell(t: &Tab) -> Retained<NSView> {
-    let cell = NSTableCellView::new(mtm());
-    let i = NSImageView::new(mtm());
-    i.setImage(NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(t.symbol), None).as_deref());
-    i.setSymbolConfiguration(Some(&NSImageSymbolConfiguration::configurationWithPointSize_weight(15.0, 0.0)));
-    i.setAccessibilityElement(false);
     let l = NSTextField::labelWithString(&ns(&t.title), mtm());
-    l.setFont(Some(&NSFont::systemFontOfSize(14.0)));
-    l.setLineBreakMode(objc2_app_kit::NSLineBreakMode::ByTruncatingTail);
-    i.setTranslatesAutoresizingMaskIntoConstraints(false);
-    l.setTranslatesAutoresizingMaskIntoConstraints(false);
-    cell.addSubview(&i);
-    cell.addSubview(&l);
-    // SAFETY: both are subviews of the cell, which keeps them alive.
-    unsafe {
-        cell.setImageView(Some(&i));
-        cell.setTextField(Some(&l));
-    }
-    for c in [
-        i.centerXAnchor().constraintEqualToAnchor_constant(&cell.leadingAnchor(), 13.0),
-        i.centerYAnchor().constraintEqualToAnchor(&cell.centerYAnchor()),
-        l.leadingAnchor().constraintEqualToAnchor_constant(&cell.leadingAnchor(), 34.0),
-        l.trailingAnchor().constraintLessThanOrEqualToAnchor_constant(&cell.trailingAnchor(), -2.0),
-        l.centerYAnchor().constraintEqualToAnchor(&cell.centerYAnchor()),
-    ] {
-        c.setActive(true);
-    }
-    Retained::into_super(cell)
+    l.setFont(Some(&font(Style::Body)));
+    let i = NSImageView::new(mtm());
+    i.setImage(symbol_image(t.symbol, 15.0).as_deref());
+    i.setAccessibilityElement(false);
+    Retained::into_super(Retained::into_super(cell_with(&l, Some(&i))))
 }
 
-const SIDEBAR: f64 = 228.0;
-const ROW: f64 = 32.0;
-const HEADER: f64 = 26.0;
+/// The sidebar can be made narrower and wider within these limits, or be hidden.
+const SIDEBAR: (f64, f64) = (190.0, 280.0);
+const SIDEBAR_AT_FIRST: f64 = 212.0;
+/// Narrower than this, a page has no room for its longest rows.
+const PAGE: f64 = 580.0;
+const LOWEST: f64 = 480.0;
 
 /// The main window.
 #[derive(Clone)]
@@ -230,6 +221,8 @@ pub struct Shell {
     table: Retained<NSTableView>,
     source: Retained<Source>,
     content: Retained<NSView>,
+    side: Retained<NSSplitViewItem>,
+    split: Retained<NSSplitView>,
 }
 
 impl Shell {
@@ -250,7 +243,7 @@ impl Shell {
             entries,
             tools,
             on_page: RefCell::new(None),
-            quiet: Cell::new(false),
+            quiet: Flag::new(false),
         });
         // SAFETY: NSObject's `init` has this signature.
         let source: Retained<Source> = unsafe { msg_send![super(source), init] };
@@ -260,9 +253,8 @@ impl Shell {
         table.setHeaderView(None);
         table.setAllowsEmptySelection(false);
         table.setFloatsGroupRows(false);
-        // The sizes that macOS offers are too tight for so few pages.
-        table.setRowSizeStyle(NSTableViewRowSizeStyle::Custom);
-        table.setIntercellSpacing(objc2_foundation::NSSize::new(0.0, 0.0));
+        // The user chooses the size of all sidebars in System Settings.
+        table.setRowSizeStyle(NSTableViewRowSizeStyle::Default);
         table.setAccessibilityLabel(Some(&ns(mou_core::text::t("Pages"))));
         let column = NSTableColumn::initWithIdentifier(NSTableColumn::alloc(mtm()), &ns("page"));
         table.addTableColumn(&column);
@@ -281,13 +273,12 @@ impl Shell {
         let side = NSViewController::new(mtm());
         side.setView(&scroll);
         let side = NSSplitViewItem::sidebarWithViewController(&side);
-        side.setMinimumThickness(SIDEBAR);
-        side.setMaximumThickness(SIDEBAR + 60.0);
-        side.setCanCollapse(false);
-        side.setCanCollapseFromWindowResize(false);
+        side.setMinimumThickness(SIDEBAR.0);
+        side.setMaximumThickness(SIDEBAR.1);
+        side.setCanCollapse(true);
         let foot = NSSplitViewItemAccessoryViewController::new(mtm());
         let holder = NSView::new(mtm());
-        pin(&holder, &footer.0, NSEdgeInsets { top: 10.0, left: 12.0, bottom: 14.0, right: 8.0 }, true);
+        pin(&holder, &footer.0, NSEdgeInsets { top: 10.0, left: 4.0, bottom: 14.0, right: 2.0 }, true);
         foot.setView(&holder);
         side.addBottomAlignedAccessoryViewController(&foot);
 
@@ -295,13 +286,14 @@ impl Shell {
         let main = NSViewController::new(mtm());
         main.setView(&content);
         let main = NSSplitViewItem::splitViewItemWithViewController(&main);
-        main.setMinimumThickness(560.0);
+        main.setMinimumThickness(PAGE);
 
         let split = NSSplitViewController::new(mtm());
         split.addSplitViewItem(&side);
         split.addSplitViewItem(&main);
         w.setContentViewController(Some(&split));
         w.setContentSize(objc2_foundation::NSSize::new(size.0, size.1));
+        window.min_size(SIDEBAR.0 + PAGE, LOWEST);
         w.center();
 
         let bar = NSToolbar::initWithIdentifier(NSToolbar::alloc(mtm()), &ns("mou-main"));
@@ -312,7 +304,10 @@ impl Shell {
         w.setToolbar(Some(&bar));
         w.setToolbarStyle(NSWindowToolbarStyle::Unified);
         table.reloadData();
-        Self { window, table, source, content }
+        w.setInitialFirstResponder(Some(&table));
+        let me = Self { window, table, source, content, side, split: split.splitView() };
+        me.set_sidebar_width(SIDEBAR_AT_FIRST);
+        me
     }
 
     pub fn window(&self) -> &Window {
@@ -339,7 +334,38 @@ impl Shell {
                 v.removeFromSuperview();
             }
             pin(&self.content, &page.0, NSEdgeInsets { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0 }, true);
+            page.appear();
         }
+    }
+
+    pub fn is_sidebar_hidden(&self) -> bool {
+        self.side.isCollapsed()
+    }
+
+    pub fn hide_sidebar(&self, hide: bool) {
+        if hide != self.is_sidebar_hidden() {
+            if self.window.is_visible() && super::animation_allowed() {
+                self.side.animator().setCollapsed(hide);
+            } else {
+                self.side.setCollapsed(hide);
+            }
+        }
+    }
+
+    /// Below the name of the page. An empty text takes no room.
+    pub fn set_subtitle(&self, text: &str) {
+        self.window.raw().setSubtitle(&ns(text));
+    }
+
+    /// `None` while the sidebar is hidden.
+    pub fn sidebar_width(&self) -> Option<f64> {
+        (!self.is_sidebar_hidden()).then(|| self.side.viewController(mtm()).view().frame().size.width)
+    }
+
+    /// Within the limits, however large the number is.
+    pub fn set_sidebar_width(&self, width: f64) {
+        self.window.raw().layoutIfNeeded();
+        self.split.setPosition_ofDividerAtIndex(width.clamp(SIDEBAR.0, SIDEBAR.1), 0);
     }
 
     pub fn show_tool(&self, id: &str, visible: bool, enabled: bool) {
@@ -373,37 +399,4 @@ fn tool_item(t: Tool) -> Retained<NSToolbarItem> {
         }
     }
     i
-}
-
-/// A round sign in a color with a white symbol, as in System Settings.
-pub fn badge(symbol: &str, tint: super::Ink, size: f64) -> View {
-    let b = objc2_app_kit::NSBox::new(mtm());
-    b.setBoxType(objc2_app_kit::NSBoxType::Custom);
-    b.setBorderWidth(0.0);
-    b.setCornerRadius(size * 0.26);
-    b.setFillColor(&tint.color());
-    b.setTitlePosition(objc2_app_kit::NSTitlePosition::NoTitle);
-    b.setContentViewMargins(objc2_foundation::NSSize::new(0.0, 0.0));
-    let i = NSImageView::new(mtm());
-    let c = objc2_app_kit::NSImageSymbolConfiguration::configurationWithPointSize_weight(size * 0.52, 0.2);
-    i.setImage(
-        NSImage::imageWithSystemSymbolName_accessibilityDescription(&ns(symbol), None)
-            .and_then(|i| i.imageWithSymbolConfiguration(&c))
-            .as_deref(),
-    );
-    i.setContentTintColor(Some(&NSColor::whiteColor()));
-    i.setAccessibilityElement(false);
-    let inner = NSView::new(mtm());
-    i.setTranslatesAutoresizingMaskIntoConstraints(false);
-    inner.addSubview(&i);
-    for c in [
-        i.centerXAnchor().constraintEqualToAnchor(&inner.centerXAnchor()),
-        i.centerYAnchor().constraintEqualToAnchor(&inner.centerYAnchor()),
-        b.widthAnchor().constraintEqualToConstant(size),
-        b.heightAnchor().constraintEqualToConstant(size),
-    ] {
-        c.setActive(true);
-    }
-    b.setContentView(Some(&inner));
-    View(Retained::into_super(b))
 }

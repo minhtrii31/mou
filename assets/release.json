@@ -1,5 +1,5 @@
 {
-  "version": "1.1.0",
-  "en": "mou now checks for updates once a week. In General, choose how often to check, install updates automatically, or check by hand. Your mouse settings stay in place when mou restarts.",
-  "vi": "mou tự kiểm tra cập nhật hằng tuần. Trong Cài đặt chung, bạn có thể đổi lịch, bật tự động cài bản mới hoặc kiểm tra ngay. Khi mở lại, mou vẫn giữ nguyên cài đặt chuột của bạn."
+  "version": "1.2.0",
+  "en": "A new look: native windows, a new icon, and a menu with a switch.\nThe previews show how the wheel and the pointer really move.\nInspector and History are easier to read.\nWindows open faster and give their memory back when closed.\nThe trackpad is left alone, and the wheel is more even.",
+  "vi": "Giao diện mới: cửa sổ thuần macOS, icon mới, menu có công tắc bật tắt.\nHình minh họa cho thấy đúng cách con lăn và con trỏ di chuyển.\nTrang Theo dõi và Lịch sử dễ đọc hơn.\nCửa sổ mở nhanh hơn và trả lại bộ nhớ khi đóng.\nKhông còn ảnh hưởng bàn di chuột, con lăn cuộn đều hơn."
 }

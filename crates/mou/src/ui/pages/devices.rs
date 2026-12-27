@@ -1,17 +1,16 @@
 //! Connected devices: what they are, what they can do, and settings stored inside of them.
 
 use crate::app::{App, Mouse, speed_of, with};
-use crate::ui::art;
 use crate::ui::bind::Builder;
-use crate::ui::settings::Page;
+use crate::ui::window::Page;
 use mou_core::hidpp::{Battery, Charging};
 use mou_core::text::{number, t};
 use mou_core::tf;
 use mou_core::types::{DeviceId, DeviceInfo, DeviceKind};
 use mou_store::journal::Identity;
 use mou_sys::ui::{
-    Align, Button, Label, List, Row, Slider, Style, Switch, View, card, line, row, section, sections, spacer,
-    wide,
+    Align, Button, Label, List, Row, Slider, Style, Switch, View, card, empty, line, live_line, padded, row,
+    section, sections, spacer, warning, wide,
 };
 use std::cell::Cell;
 use std::rc::Rc;
@@ -33,39 +32,76 @@ fn connection(d: &DeviceInfo) -> &str {
     if d.transport.is_empty() { t("unknown connection") } else { &d.transport }
 }
 
-fn facts(a: &App, m: &Mouse) -> String {
-    let d = &m.info;
-    let mut out = vec![format!("{:04x}:{:04x}", d.vendor, d.product)];
-    if let Some(n) = d.buttons {
-        out[0] += &format!("  ·  {}", tf!("reports {} buttons", n));
+/// What is known about a device, each fact with its name.
+#[derive(Clone)]
+struct Facts {
+    id: Label,
+    buttons: (View, Label),
+    serial: (View, Label),
+    /// Why the serial number matters.
+    no_serial: View,
+    pointer: (View, Label),
+    rules: Label,
+}
+
+/// A row with a name on the left and a value on the right.
+fn fact(name: &str) -> (View, Label) {
+    let l = Label::new("", Style::Body).subdued().selectable().single_line();
+    (line(name, "", Some(l.view())), l)
+}
+
+impl Facts {
+    fn new() -> (Self, Vec<View>) {
+        let (id_row, id) = fact(t("Vendor and product"));
+        let (buttons, serial, pointer) =
+            (fact(t("Buttons")), fact(t("Serial number")), fact(t("Pointer now")));
+        let rules = Label::new("", Style::Note);
+        let no_serial = line(
+            t("Serial number"),
+            t("None. Two identical ones can only be told apart by their USB port."),
+            None,
+        );
+        // The first row is always there, so no line is left alone at the top.
+        let rows = vec![id_row, pointer.0.clone(), buttons.0.clone(), serial.0.clone(), no_serial.clone()];
+        (Self { id, buttons, serial, no_serial, pointer, rules }, rows)
     }
-    out.push(match &d.serial {
-        Some(s) => tf!("Serial number {}", s),
-        None => t("No serial number: two identical ones can only be told apart by their USB port.").into(),
-    });
-    let [resolution, linear, acceleration] = a.pointer_now(m.id);
-    if let Some(r) = resolution {
-        let speed = number(speed_of(r), 3);
-        out.push(match (linear, acceleration) {
-            (Some(1), _) => tf!("Pointer now: speed {}, no acceleration", speed),
-            (_, Some(v)) => {
-                tf!("Pointer now: speed {}, acceleration {}", speed, number(v as f64 / 65536.0, 2))
+
+    fn set(&self, a: &App, m: &Mouse) {
+        let d = &m.info;
+        let show = |(row, label): &(View, Label), text: Option<String>| {
+            row.set_hidden(text.is_none());
+            label.set(&text.unwrap_or_default());
+        };
+        self.id.set(&format!("{:04x}:{:04x}", d.vendor, d.product));
+        show(&self.buttons, d.buttons.map(|n| n.to_string()));
+        show(&self.serial, d.serial.clone());
+        // Nobody has two trackpads that they need to tell apart like this.
+        self.no_serial.set_hidden(d.serial.is_some() || d.kind != DeviceKind::Mouse);
+        let [resolution, linear, acceleration] = a.pointer_now(m.id);
+        let pointer = resolution.map(|r| {
+            let speed = number(speed_of(r), 3);
+            match (linear, acceleration) {
+                (Some(1), _) => tf!("Speed {}, no acceleration", speed),
+                (_, Some(v)) => {
+                    tf!("Speed {}, acceleration {}", speed, number(v as f64 / 65536.0, 2))
+                }
+                _ => tf!("Speed {}", speed),
             }
-            _ => tf!("Pointer now: speed {}", speed),
+        });
+        show(&self.pointer, pointer);
+        let config = a.config();
+        let rules: Vec<String> = a
+            .resolved(d)
+            .rules
+            .iter()
+            .filter_map(|i| config.rules.get(*i).map(|r| crate::ui::bind::rule_title(*i, r)))
+            .collect();
+        self.rules.set(&if rules.is_empty() {
+            t("No rule applies to it").into()
+        } else {
+            tf!("Now it follows: {}", rules.join(", "))
         });
     }
-    let rules: Vec<String> = a
-        .resolved(d)
-        .rules
-        .iter()
-        .filter_map(|i| a.config().rules.get(*i).map(|r| crate::ui::bind::rule_title(*i, r)))
-        .collect();
-    out.push(if rules.is_empty() {
-        t("No rule applies to it.").into()
-    } else {
-        tf!("Rules: {}", rules.join(", "))
-    });
-    out.join("\n")
 }
 
 pub fn page() -> Page {
@@ -93,14 +129,14 @@ pub fn page() -> Page {
         }
     });
     let name = Label::new("", Style::Title);
-    let text = Label::new("", Style::Note).selectable();
+    let (facts, rows) = Facts::new();
     let cur = current.clone();
-    let own_rule = Button::new(t("Settings for This Device…"), move || {
+    let own_rule = Button::new(t("Set Up…"), move || {
         if let Some(d) = cur() {
             with(|a| {
-                let i = a.rule_for(&d);
+                let Some(i) = a.rule_for(&d) else { return };
                 a.interface.select(a, i);
-                a.interface.show_settings(a, Some("scrolling"));
+                a.interface.show_window(a, Some("scrolling"));
             });
         }
     });
@@ -115,32 +151,31 @@ pub fn page() -> Page {
     let wheel = wide(row(
         16.0,
         Align::Center,
-        vec![sections(3.0, vec![wheel_text.view(), wheel_note.view()]), suggest.view()],
+        vec![sections(3.0, vec![wheel_text.view(), wheel_note.view()]), b.edits(suggest.view())],
     ));
 
     let (hardware, update_hardware) = hardware(current);
-    let about = wide(row(
-        18.0,
-        Align::Center,
-        vec![
-            art::portrait().view().width(116.0),
-            sections(
-                8.0,
-                vec![name.view(), text.view(), row(0.0, Align::Center, vec![own_rule.view(), spacer()])],
-            ),
-        ],
-    ));
-    let details = sections(26.0, vec![card(vec![about, wheel.clone()]), hardware]);
-    let empty = Label::new(t("No mouse is connected. Plug one in, and it appears here."), Style::Note);
-    let none = wide(empty.view());
-    let (list, d, n) = (table.clone(), details.clone(), none.clone());
+    // First what can be done, then what the device can do, and the numbers for the curious last.
+    let own =
+        live_line(t("Settings only for this device"), Some(&facts.rules), Some(b.edits(own_rule.view())));
+    let about = sections(8.0, vec![padded(name.view(), 14.0, 0.0), card(vec![own, wheel.clone()])]);
+    let details = sections(26.0, vec![about, b.edits(hardware), section(t("Details"), "", card(rows))]);
+    let none = empty(
+        "computermouse",
+        t("No mouse is connected"),
+        t("Plug one in or connect it with Bluetooth, and it appears here."),
+        vec![],
+    );
+    let (none, devices) = (card(vec![none]), card(vec![table.view()]));
+    let (list, all, d, n) = (table.clone(), devices.clone(), details.clone(), none.clone());
     b.on_update(move |cx| {
         let a = cx.app;
         let mice = a.mice();
         let now = find(a);
         d.set_hidden(now.is_none());
-        n.set_hidden(!mice.is_empty());
-        list.view().set_hidden(mice.is_empty());
+        // A trackpad alone is not what most people open this page for.
+        n.set_hidden(mice.iter().any(|m| m.info.kind == DeviceKind::Mouse));
+        all.set_hidden(mice.is_empty());
         let at = now.as_ref().and_then(|n| mice.iter().position(|m| m.id == n.id));
         let rows = mice.iter().map(|m| Row {
             symbol: if m.info.kind == DeviceKind::Mouse {
@@ -151,16 +186,16 @@ pub fn page() -> Page {
             title: m.info.name.clone(),
             note: format!("{}  ·  {}", kind_title(&m.info), connection(&m.info)),
             extra: battery(m.battery),
-            dim: false,
+            ..Default::default()
         });
         list.set(rows.collect(), at);
         let Some(m) = now else { return };
         name.set(&m.info.name);
-        text.set(&facts(a, &m));
+        facts.set(a, &m);
         wheel.set_hidden(m.info.kind != DeviceKind::Mouse);
-        let kind = a.state.borrow().wheel(&Identity::from(&m.info));
-        suggest.view().set_hidden(kind.is_none());
-        match kind {
+        let wheel_kind = a.state.borrow().wheel(&Identity::from(&m.info));
+        suggest.view().set_hidden(wheel_kind.is_none());
+        match wheel_kind {
             Some(k) => {
                 wheel_text.set(t(k.title()));
                 wheel_note.set(&format!("{} {}", t(k.reason()), t(k.suggestion().1)));
@@ -172,13 +207,13 @@ pub fn page() -> Page {
         }
         update_hardware(a, &m);
     });
-    let view = sections(26.0, vec![card(vec![sections(0.0, vec![none, table.view()])]), details]);
+    let view = sections(26.0, vec![none, devices, details]);
     Page { view, updates: b.finish() }
 }
 
 fn use_suggestion(a: &App, d: &DeviceInfo) {
     let Some(kind) = a.state.borrow().wheel(&Identity::from(d)) else { return };
-    let i = a.rule_for(d);
+    let Some(i) = a.rule_for(d) else { return };
     a.edit(|c| {
         if let Some(r) = c.rules.get_mut(i) {
             use mou_core::config::Merge;
@@ -188,7 +223,7 @@ fn use_suggestion(a: &App, d: &DeviceInfo) {
         }
     });
     a.interface.select(a, i);
-    a.interface.show_settings(a, Some("scrolling"));
+    a.interface.show_window(a, Some("scrolling"));
 }
 
 /// Settings inside of the device. Only visible if a driver offers them.
@@ -198,7 +233,7 @@ fn hardware(
     let set = move |f: &dyn Fn(&mut mou_core::config::HardwareLayer)| {
         if let Some(d) = current() {
             with(|a| {
-                let i = a.rule_for(&d);
+                let Some(i) = a.rule_for(&d) else { return };
                 a.edit(|c| {
                     if let Some(r) = c.rules.get_mut(i) {
                         f(&mut r.hardware);
@@ -209,12 +244,14 @@ fn hardware(
     };
     let about = Label::new("", Style::Body);
     let more = Label::new("", Style::Note);
+    let problem = Label::new("", Style::Body).selectable();
+    let problem_row = wide(warning(&problem));
     let s = set.clone();
     let dpi = Slider::new(t("Sensor resolution"), 50.0, 64_000.0, move |v| {
         // Fine steps make no sense for a sensor.
         s(&|h| h.dpi = Some(((v / 50.0).round() * 50.0) as u32));
     });
-    let dpi_text = Label::new("", Style::Body);
+    let dpi_text = Label::new("", Style::Number).unbroken();
     let s = set.clone();
     let hires = Switch::new(t("High-resolution wheel"), move |on| s(&|h| h.high_resolution_wheel = Some(on)));
     let reset = Button::new(t("Leave the Device as It Was"), move || {
@@ -223,7 +260,7 @@ fn hardware(
     let dpi_row = line(
         t("Sensor resolution"),
         t("Higher values move the pointer farther and finer."),
-        Some(row(8.0, Align::Center, vec![dpi.view(), dpi_text.view()])),
+        Some(row(8.0, Align::Center, vec![dpi.view(), dpi_text.view().width(76.0)])),
     );
     let hires_row =
         line(t("High-resolution wheel"), t("The wheel reports fractions of a notch."), Some(hires.view()));
@@ -233,6 +270,7 @@ fn hardware(
         t("Your original values come back when mou is paused, quits, or is removed."),
         card(vec![
             wide(sections(3.0, vec![about.view(), more.view()])),
+            problem_row.clone(),
             dpi_row.clone(),
             hires_row.clone(),
             reset_row.clone(),
@@ -244,13 +282,10 @@ fn hardware(
         v.set_hidden(false);
         let buttons: Vec<&str> = h.buttons.iter().map(|b| b.1.as_str()).collect();
         about.set(&format!("{} ({})", h.name.as_deref().unwrap_or(&m.info.name), h.driver));
-        let mut lines = Vec::new();
-        if !buttons.is_empty() {
-            lines.push(tf!("Special buttons that you can map on the Buttons page: {}", buttons.join(", ")));
-        }
-        lines.extend(h.problem.clone());
-        more.view().set_hidden(lines.is_empty());
-        more.set(&lines.join("\n"));
+        more.view().set_hidden(buttons.is_empty());
+        more.set(&tf!("Special buttons that you can map on the Buttons page: {}", buttons.join(", ")));
+        problem_row.set_hidden(h.problem.is_none());
+        problem.set(h.problem.as_deref().unwrap_or_default());
         dpi_row.set_hidden(h.dpi.is_none());
         if let Some((values, now)) = &h.dpi {
             let (lo, hi) = values.bounds();

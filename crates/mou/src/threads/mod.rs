@@ -35,6 +35,8 @@ pub enum News {
     /// Something did not work, in words for the user.
     Problem(String),
     Hardware(Vec<drivers::Hardware>),
+    /// How long events wait, for the inspector.
+    Latency(latency::Summary),
 }
 
 pub type Tell = Arc<dyn Fn(News) + Send + Sync>;

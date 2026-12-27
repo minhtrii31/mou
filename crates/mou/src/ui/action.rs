@@ -174,6 +174,7 @@ const SYMBOLS: [(Mods, &str); 4] =
 
 /// A popup for the kind of action, followed by the control for its details.
 pub struct ActionPicker {
+    view: View,
     kinds: Vec<(Kind, String)>,
     popup: Popup,
     recorder: Recorder,
@@ -184,7 +185,7 @@ pub struct ActionPicker {
     /// Shows what will be opened, and lets the user choose something else.
     open: Push,
     profile: Popup,
-    profiles: Vec<String>,
+    profiles: RefCell<Vec<String>>,
     kind: Cell<Kind>,
     action: RefCell<Option<Action>>,
     changed: Box<dyn Fn()>,
@@ -194,8 +195,8 @@ impl ActionPicker {
     pub fn new(name: &str, changed: impl Fn() + 'static) -> Rc<Self> {
         let kinds = kinds();
         let titles: Vec<String> = kinds.iter().map(|k| k.1.clone()).collect();
-        let profiles: Vec<String> =
-            with(|a| a.config().profiles.iter().map(|p| p.name.clone()).collect()).unwrap_or_default();
+        let profiles = with(|a| a.config().profiles.iter().map(|p| p.name.clone()).collect::<Vec<_>>());
+        let profiles = profiles.unwrap_or_default();
         let buttons: Vec<String> = all_buttons(false).into_iter().map(button_title).collect();
         Rc::new_cyclic(|me: &std::rc::Weak<Self>| {
             let on = |f: fn(&Self)| {
@@ -215,7 +216,8 @@ impl ActionPicker {
                 on(Self::read_details),
             );
             let (me2, me3) = (me.clone(), me.clone());
-            Self {
+            let mut p = Self {
+                view: row(6.0, Align::Center, vec![]),
                 popup: Popup::new(&tf!("Action for {}", name), &titles, move |_| a()),
                 recorder: Recorder::new(&tf!("Shortcut for {}", name), move |c| {
                     if let Some(p) = me2.upgrade() {
@@ -241,34 +243,37 @@ impl ActionPicker {
                 }),
                 command: TextField::new(&tf!("Shell command for {}", name), "open -a Safari", move |_| e()),
                 profile: Popup::new(&tf!("Profile for {}", name), &profiles, move |_| g()),
-                profiles,
+                profiles: RefCell::new(profiles),
                 kinds,
                 kind: Cell::new(Kind::Unset),
                 action: RefCell::new(None),
                 changed: Box::new(changed),
-            }
+            };
+            p.view = row(
+                6.0,
+                Align::Center,
+                vec![
+                    p.popup.view().width(180.0),
+                    p.recorder.view(),
+                    p.button.view(),
+                    p.direction.view(),
+                    p.distance.view().width(100.0),
+                    p.command.view().width(160.0),
+                    p.open.view().max_width(160.0),
+                    p.profile.view(),
+                ],
+            );
+            p
         })
     }
 
     pub fn view(&self) -> View {
-        row(
-            6.0,
-            Align::Center,
-            vec![
-                self.popup.view().width(190.0),
-                self.recorder.view(),
-                self.button.view(),
-                self.direction.view(),
-                self.distance.view().width(120.0),
-                self.command.view().width(210.0),
-                self.open.view().max_width(210.0),
-                self.profile.view(),
-            ],
-        )
+        self.view.clone()
     }
 
+    /// With its details: what cannot count cannot be changed either.
     pub fn set_enabled(&self, on: bool) {
-        self.popup.set_enabled(on);
+        self.view.set_all_enabled(on);
     }
 
     fn show_details(&self) {
@@ -297,7 +302,17 @@ impl ActionPicker {
             Some(Action::Run(c)) => self.command.set(c),
             Some(Action::Open(p)) => self.open.set_title(open_name(p)),
             Some(Action::Profile(p)) => {
-                self.profile.select(self.profiles.iter().position(|x| **x == **p).unwrap_or(0));
+                let mut names = self.profiles.borrow_mut();
+                let at = names.iter().position(|x| **x == **p).unwrap_or_else(|| {
+                    // The profile is gone. Showing another one would be a lie.
+                    names.push(p.to_string());
+                    let gone = |n: &String| **n == **p;
+                    let titles =
+                        names.iter().map(|n| if gone(n) { tf!("{} (missing)", n) } else { n.clone() });
+                    self.profile.set_items(&titles.collect::<Vec<_>>());
+                    names.len() - 1
+                });
+                self.profile.select(at);
             }
             _ => {}
         }
@@ -331,7 +346,7 @@ impl ActionPicker {
                 Some(a @ Action::Open(_)) => Ok(Some(a.clone())),
                 _ => Err(t("Choose what to open.").into()),
             },
-            Kind::Profile if self.profiles.is_empty() => {
+            Kind::Profile if self.profiles.borrow().is_empty() => {
                 Err(t("There is no profile yet. Add one on the Rules page.").into())
             }
             _ => Ok(self.action.borrow().clone()),
@@ -371,9 +386,11 @@ impl ActionPicker {
             Kind::Command(c) => Some(Action::Command(c)),
             Kind::DoubleClick => Some(Action::DoubleClick),
             Kind::Button => Some(Action::Button(Button(self.button.selected() as u32))),
-            Kind::Profile => {
-                self.profiles.get(self.profile.selected()).map(|p| Action::Profile(p.as_str().into()))
-            }
+            Kind::Profile => self
+                .profiles
+                .borrow()
+                .get(self.profile.selected())
+                .map(|p| Action::Profile(p.as_str().into())),
             Kind::Open => self.action.borrow().clone().filter(|a| matches!(a, Action::Open(_))),
             Kind::Keys => self.action.borrow().clone().filter(|a| matches!(a, Action::Keys(_))),
             Kind::Scroll | Kind::Run => self.get().ok().flatten(),
@@ -384,16 +401,16 @@ impl ActionPicker {
 
 /// Four checkboxes for modifier keys and a popup for a button.
 pub struct ButtonPicker {
+    /// Made once, because a second row would take the controls out of the first.
+    view: View,
     mods: Vec<(Mods, Checkbox)>,
     popup: Popup,
-    buttons: Vec<Button>,
+    buttons: RefCell<Vec<Button>>,
 }
 
 impl ButtonPicker {
     pub fn new(name: &str, changed: impl Fn(Trigger) + 'static) -> Rc<Self> {
         let changed = Rc::new(changed);
-        let buttons = all_buttons(true);
-        let titles: Vec<String> = buttons.iter().map(|b| button_title(*b)).collect();
         Rc::new_cyclic(|me: &std::rc::Weak<Self>| {
             let tell = {
                 let (me, changed) = (me.clone(), changed.clone());
@@ -407,31 +424,40 @@ impl ButtonPicker {
                 let t = tell.clone();
                 (m, Checkbox::new(s, move |_| t()))
             });
-            let t = tell.clone();
-            Self { mods: mods.into(), popup: Popup::new(name, &titles, move |_| t()), buttons }
+            let popup = Popup::new::<&str>(name, &[], move |_| tell());
+            let mut v: Vec<View> = mods
+                .iter()
+                .zip(["Control", "Option", "Shift", "Command"])
+                .map(|((_, c), n)| c.view().described(n))
+                .collect();
+            v.push(popup.view());
+            let view = row(6.0, Align::Center, v);
+            Self { view, mods: mods.into(), popup, buttons: RefCell::default() }
         })
     }
 
     pub fn get(&self) -> Trigger {
         let mods = self.mods.iter().filter(|m| m.1.is_on()).fold(Mods::NONE, |a, m| a.with(m.0));
-        let b = self.buttons.get(self.popup.selected()).copied().unwrap_or(Button::MIDDLE);
+        let b = self.buttons.borrow().get(self.popup.selected()).copied().unwrap_or(Button::MIDDLE);
         Trigger { mods, ..Trigger::button(b) }
     }
 
     pub fn set(&self, t: &Trigger) {
         self.mods.iter().for_each(|(m, c)| c.set(t.mods.has(*m)));
-        let b = t.buttons().first();
-        self.popup.select(self.buttons.iter().position(|x| Some(x) == b).unwrap_or(2));
+        // The special buttons come and go with the devices, and a rule can name one of a mouse that is not there.
+        let mut list = all_buttons(true);
+        let b = t.buttons().first().copied().unwrap_or(Button::MIDDLE);
+        if !list.contains(&b) {
+            list.push(b);
+        }
+        if *self.buttons.borrow() != list {
+            self.popup.set_items(&list.iter().map(|b| button_title(*b)).collect::<Vec<_>>());
+            self.buttons.replace(list);
+        }
+        self.popup.select(self.buttons.borrow().iter().position(|x| *x == b).unwrap_or(0));
     }
 
     pub fn view(&self) -> View {
-        let mut v: Vec<View> = self
-            .mods
-            .iter()
-            .zip(["Control", "Option", "Shift", "Command"])
-            .map(|((_, c), n)| c.view().described(n))
-            .collect();
-        v.push(self.popup.view());
-        row(6.0, Align::Center, v)
+        self.view.clone()
     }
 }

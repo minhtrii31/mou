@@ -5,7 +5,7 @@ use crate::threads::actions::{self, Request};
 use crate::threads::drivers::{self, Drivers, Hardware, Wanted};
 use crate::threads::events::{self, Events, Message};
 use crate::threads::{News, hover, mouse};
-use crate::ui::{Interface, menu};
+use crate::ui::{Interface, menu, setup};
 use mou_core::config::{Config, DeviceMatch, Language, OrSystem, Rule, When};
 use mou_core::engine::Trace;
 use mou_core::hidpp::Battery;
@@ -61,6 +61,7 @@ impl Status {
     }
 }
 
+#[derive(Clone)]
 pub struct Mouse {
     pub id: DeviceId,
     pub info: DeviceInfo,
@@ -93,9 +94,13 @@ pub struct App {
     drivers: Drivers,
 
     status: Cell<Status>,
+    /// Set when the first windows are open. From then on, they follow the status.
+    launched: Cell<bool>,
     paused: Cell<Option<Status>>,
     /// Set while the permission is there but the taps do not work.
     taps_failed: Cell<bool>,
+    /// How fast macOS repeats keys, as the event thread knows it.
+    repeat: Cell<(Ns, Ns)>,
 
     devices: RefCell<Devices>,
     input: InputSession,
@@ -116,6 +121,12 @@ pub struct App {
     pub traces: RefCell<VecDeque<Trace>>,
     /// Things that did not work, newest last.
     pub problems: RefCell<VecDeque<String>>,
+
+    /// Devices that only exist in pictures.
+    #[cfg(debug_assertions)]
+    pretended: RefCell<Option<Vec<Mouse>>>,
+    #[cfg(debug_assertions)]
+    pretended_status: Cell<bool>,
 
     timers: Timers,
     _watcher: Option<Watcher>,
@@ -164,7 +175,6 @@ pub fn on_event(e: Event) {
     match e {
         Event::Started => {}
         Event::Reopened => a.interface.show_main(&a),
-        Event::SettingsWanted => a.interface.show_settings(&a, None),
         Event::Quitting => a.quit(),
         Event::WillSleep => {
             // A button that is released during sleep would otherwise stay down.
@@ -176,6 +186,7 @@ pub fn on_event(e: Event) {
             a.schedule_update();
             a.timers.devices.set(Some(time::now() + SEC));
             a.set_displays();
+            a.read_key_repeat();
             a.update_status();
         }
         Event::SessionInactive | Event::SessionActive => {
@@ -185,11 +196,15 @@ pub fn on_event(e: Event) {
         Event::FrontAppChanged => {
             // The pointer may be over another window now without having moved.
             a.events.send(Message::Look);
+            // macOS does not announce it, but nobody can change it without going to System Settings and back.
+            a.read_key_repeat();
             a.front_app_changed();
         }
         Event::AppsChanged => {
             let _ = a.hover.send(hover::Message::AppsChanged);
             a.update_status();
+            // The lists of running apps.
+            a.refresh();
             // A new app needs a moment until it changes events.
             a.timers.others.set(Some(time::now() + 3 * SEC));
         }
@@ -237,13 +252,8 @@ fn start() {
     });
     let actions = actions::start(tell.clone());
     let hover = hover::start();
-    let events = events::start(
-        store.config().clone(),
-        prefs::key_repeat(),
-        tell.clone(),
-        actions.clone(),
-        hover.clone(),
-    );
+    let repeat = prefs::key_repeat();
+    let events = events::start(store.config().clone(), repeat, tell.clone(), actions.clone(), hover.clone());
     let _ = actions.send(Request::Events(events.clone()));
     let _ = hover.send(hover::Message::Events(events.clone()));
     let drivers = drivers::start(paths.hardware_journal(), tell, events.clone());
@@ -260,8 +270,10 @@ fn start() {
         hover,
         drivers,
         status: Cell::new(Status::Starting),
+        launched: Cell::new(false),
         paused: Cell::new(crashed.then_some(Status::PausedAfterCrashes)),
         taps_failed: Cell::new(false),
+        repeat: Cell::new(repeat),
         devices: RefCell::new(Devices::scan()),
         input: InputSession::default(),
         hardware: RefCell::default(),
@@ -278,6 +290,10 @@ fn start() {
         interface: Interface::new(menu::build),
         traces: RefCell::default(),
         problems: RefCell::new(problem.into_iter().collect()),
+        #[cfg(debug_assertions)]
+        pretended: RefCell::new(None),
+        #[cfg(debug_assertions)]
+        pretended_status: Cell::new(false),
         timers: Timers {
             save: later(|a| a.save_now()),
             devices: later(App::rescan),
@@ -306,9 +322,23 @@ fn start() {
     a.look_for_other_apps();
     a.read_batteries();
     mou_sys::runloop::on_main_loop(|| act(App::resume_updates));
-    if a.status.get() != Status::Active {
+    a.launched.set(true);
+    let by_user = setup::is_by_user();
+    if setup::is_missing(a.status.get()) {
+        a.interface.show_setup(&a, by_user);
+    } else if a.status.get() != Status::Active || by_user && !is_check() {
         a.interface.show_main(&a);
     }
+}
+
+/// Automated checks look at other windows, and one of mou would be in the way.
+fn is_check() -> bool {
+    // Like the test server itself, this name must not get into a release.
+    #[cfg(feature = "update-test")]
+    if std::env::var_os("MOU_UPDATE_URL").is_some() {
+        return true;
+    }
+    ["MOU_REHEARSE", "MOU_SNAPSHOTS"].iter().any(|v| std::env::var_os(v).is_some())
 }
 
 /// macOS does this to a downloaded app that was never moved.
@@ -324,7 +354,7 @@ fn translate(l: Language) {
         Language::System => ui::system_language(),
     });
     text::set_macos(ui::macos_language());
-    ui::translate_menu();
+    ui::set_main_menu(menu::main_menu());
 }
 
 fn fail(why: &str) {
@@ -366,6 +396,11 @@ impl App {
 
     /// Finds out whether mou may work now, and starts or stops everything accordingly.
     pub fn update_status(&self) {
+        // The state in a picture stays as it is.
+        #[cfg(debug_assertions)]
+        if std::env::var_os("MOU_SNAPSHOT_STATE").is_some() && self.pretended_status.get() {
+            return;
+        }
         let new = if self.status.get() == Status::Broken {
             Status::Broken
         } else if !permission::is_granted() {
@@ -385,11 +420,24 @@ impl App {
             self.update_input();
             // Also after a start: a copy that crashed may have left the pointer changed.
             if new != Status::Active && matches!(old, Status::Active | Status::Starting) {
-                self.restore_settings();
+                self.restore_settings(false);
             }
             self.apply_settings();
             self.refresh();
+            if self.launched.get() {
+                self.interface.status_changed(self, old, new);
+            }
         }
+    }
+
+    /// Whether nobody has decided anything yet: the settings are those of a first start, whatever its language was.
+    pub fn is_new(&self) -> bool {
+        let c = self.config();
+        let mut first = Config::starter().rules;
+        if let (Some(a), Some(b)) = (first.first_mut(), c.rules.first()) {
+            a.name.clone_from(&b.name);
+        }
+        !self.state.borrow().content().welcomed && c.rules == first && c.profiles.is_empty()
     }
 
     /// The app in front, or the one before while mou itself is. Its ID and the name people know.
@@ -429,28 +477,27 @@ impl App {
 
     pub fn set_paused(&self, on: bool) {
         self.paused.set(on.then_some(Status::Paused));
-        if !on && self.status.get() == Status::Broken {
-            self.status.set(Status::Starting);
-        }
         self.update_status();
     }
 
-    /// Puts back everything mou has changed outside of itself.
-    fn restore_settings(&self) -> Vec<String> {
+    /// Puts back everything mou has changed outside of itself. With `wait`, also what is stored in devices is back when
+    /// this returns.
+    fn restore_settings(&self, wait: bool) {
         let o = undo::restore_pointers(&mut self.journal.borrow_mut(), &*self.devices.borrow());
-        let mut left = o.remaining;
-        left.extend(self.drivers.release());
-        for l in &left {
-            self.problem(l.clone());
+        o.remaining.into_iter().for_each(|l| self.problem(l));
+        if wait {
+            self.drivers.release().into_iter().for_each(|l| self.problem(l));
+        } else {
+            self.drivers.send(drivers::Message::Release(None));
         }
-        left
     }
 
     fn quit(&self) {
+        self.interface.remember_window(self);
         self.save_now();
         self.events.stop();
         self.input.observers.borrow_mut().clear();
-        self.restore_settings();
+        self.restore_settings(true);
         self.drivers.send(drivers::Message::Stop);
         let _ = self.actions.send(Request::Stop);
         let _ = self.hover.send(hover::Message::Stop);
@@ -473,12 +520,12 @@ impl App {
         }
     }
 
-    fn news(&self, n: News) {
+    pub(crate) fn news(&self, n: News) {
         match n {
             News::NoTaps => {
                 self.taps_failed.set(true);
                 if self.status.replace(Status::Starting) == Status::Active {
-                    self.restore_settings();
+                    self.restore_settings(false);
                 }
                 self.update_status();
             }
@@ -486,7 +533,7 @@ impl App {
                 self.problem(tf!("{} internal errors; mouse events pass unchanged now", guard::panics()));
                 self.status.set(Status::Broken);
                 self.update_input();
-                self.restore_settings();
+                self.restore_settings(false);
                 self.refresh();
             }
             News::AutoScrollMark(p) => self.interface.mark(p),
@@ -531,6 +578,7 @@ impl App {
                 self.hardware.replace(h);
                 self.refresh();
             }
+            News::Latency(l) => self.interface.show_latency(&l),
         }
     }
 
@@ -594,6 +642,8 @@ impl App {
 
     fn reload(&self) {
         let r = self.store.borrow_mut().reload();
+        // The file wins, because somebody wrote it on purpose. But a change made here must not vanish in silence.
+        let lost = matches!(r, Ok(Loaded::New | Loaded::Invalid)) && self.unsaved.borrow().is_some();
         match r {
             Ok(Loaded::Unchanged) => return,
             Ok(Loaded::New) => {
@@ -609,6 +659,10 @@ impl App {
         }
         self.config_changed();
         self.refresh();
+        if lost {
+            let why = t("The config file has just been changed by another program. Please try again.");
+            ui::alert(t("The settings were not saved"), why, &[t("OK")], false, None);
+        }
     }
 
     /// Replaces all settings, after which the old ones are in the history.
@@ -692,6 +746,13 @@ impl App {
 
     // ---- keyboard and displays ----
 
+    fn read_key_repeat(&self) {
+        let now = prefs::key_repeat();
+        if self.repeat.replace(now) != now {
+            self.events.send(Message::Repeat(now.0, now.1));
+        }
+    }
+
     fn set_keyboard(&self) {
         let map = KeyMap::current(self.mtm);
         self.events.send(Message::Keys(map.clone()));
@@ -733,6 +794,91 @@ impl App {
         self.displays.borrow().clone()
     }
 
+    // ---- pictures ----
+
+    /// Puts the app into a state that is hard to reach, for pictures of the interface.
+    #[cfg(debug_assertions)]
+    pub(crate) fn pretend(&self, state: &str) {
+        use mou_core::hidpp::{Charging, DpiValues};
+        use mou_core::types::Button;
+        let device = |n: u64, kind, name: &str| Mouse {
+            id: DeviceId(n),
+            info: DeviceInfo {
+                kind,
+                vendor: 0x1209,
+                product: 0x0100 + n as u32,
+                name: name.into(),
+                serial: (n == 1).then(|| "A1B2C3D4".into()),
+                location: Some(n),
+                transport: if n == 1 { "Bluetooth" } else { "USB" }.into(),
+                buttons: Some(5),
+            },
+            battery: (n == 1).then_some(Battery { percent: 80, charging: Charging::Discharging }),
+        };
+        let trackpad = device(3, DeviceKind::Trackpad, "Trackpad");
+        let hardware = |problem: Option<&str>| Hardware {
+            driver: "HID++ 2.0",
+            devices: vec![DeviceId(1)],
+            name: None,
+            battery: None,
+            dpi: problem.is_none().then_some((DpiValues::Steps { range: 200..=8000, step: 50 }, 1000)),
+            high_resolution: problem.is_none().then_some(true),
+            buttons: vec![(Button(200), "Gesture button".into()), (Button(201), "Wheel mode button".into())],
+            problem: problem.map(String::from),
+        };
+        let status = |s| {
+            self.pretended_status.set(true);
+            self.status.set(s);
+        };
+        match state {
+            "active" => status(Status::Active),
+            "paused" => status(Status::Paused),
+            "crashed" => status(Status::PausedAfterCrashes),
+            "permission" => status(Status::NoPermission),
+            "restart" => status(Status::NeedsRestart),
+            "internal" => status(Status::Broken),
+            "other" => {
+                status(Status::Active);
+                self.other_app.replace(Some("Other Mouse App".into()));
+            }
+            "events" => {
+                let event = |i: u64, input: &str, output: &str| Trace {
+                    t: i * 40 * MS,
+                    device: Some(DeviceId(1)),
+                    input: input.into(),
+                    rules: vec![0],
+                    output: output.into(),
+                };
+                let mut all: Vec<Trace> = (0..24)
+                    .map(|i| {
+                        let input = format!("{} {} +{i} notches", t("trace|wheel"), t("trace|vertical"));
+                        event(i, &input, t("follows the smooth curve"))
+                    })
+                    .collect();
+                for (i, b) in [Button::BACK, Button::MIDDLE].into_iter().enumerate() {
+                    let i = 30 + 2 * i as u64;
+                    all.push(event(i, &tf!("{} down", b), t("waiting: may become a gesture")));
+                    all.push(event(i + 1, &tf!("{} up", b), &tf!("action: {}", "Mission Control")));
+                }
+                self.traces.replace(all.into());
+            }
+            "nothing" => drop(self.pretended.replace(Some(vec![]))),
+            "trackpad" => drop(self.pretended.replace(Some(vec![trackpad]))),
+            "mice" | "silent" => {
+                let long = "A Wireless Mouse with a Remarkably Long Name for Work and Travel";
+                let all = vec![
+                    device(1, DeviceKind::Mouse, "Office Mouse"),
+                    device(2, DeviceKind::Mouse, long),
+                    trackpad,
+                ];
+                self.pretended.replace(Some(all));
+                let silent = (state == "silent").then_some("The device did not answer.");
+                self.hardware.replace(vec![hardware(silent)]);
+            }
+            other => self.pretend_phase(other),
+        }
+    }
+
     // ---- devices ----
 
     fn device(&self, id: DeviceId) -> Option<DeviceInfo> {
@@ -741,6 +887,10 @@ impl App {
 
     /// Every connected device once, even if it has several interfaces.
     pub fn mice(&self) -> Vec<Mouse> {
+        #[cfg(debug_assertions)]
+        if let Some(m) = &*self.pretended.borrow() {
+            return m.clone();
+        }
         let mut out: Vec<Mouse> = Vec::new();
         for (id, info) in self.devices.borrow().list() {
             if out.iter().any(|m| m.info == *info) {
@@ -893,16 +1043,16 @@ impl App {
         self.batteries.borrow_mut().insert(id, b);
     }
 
-    /// The rule for exactly this device. Creates it if there is none.
-    pub fn rule_for(&self, info: &DeviceInfo) -> usize {
+    /// The rule for exactly this device. Creates it if there is none, and returns `None` if the settings cannot be changed.
+    pub fn rule_for(&self, info: &DeviceInfo) -> Option<usize> {
         let when = When { device: DeviceMatch::exactly(info), ..Default::default() };
         if let Some(i) = self.config().rules.iter().position(|r| r.when == when) {
-            return i;
+            return Some(i);
         }
         self.edit(|c| {
             c.rules.push(Rule { name: info.name.clone(), when: when.clone(), ..Default::default() });
         });
-        self.config().rules.iter().position(|r| r.when == when).unwrap_or(0)
+        self.config().rules.iter().position(|r| r.when == when)
     }
 }
 

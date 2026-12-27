@@ -1,10 +1,10 @@
 //! Rows, columns, and cards.
 
-use super::{Label, Style, View, mtm};
+use super::{Ink, Label, Style, Symbol, View, mark, mtm};
 use objc2::rc::Retained;
 use objc2_app_kit::{
     NSBox, NSBoxType, NSColor, NSLayoutAttribute, NSLayoutConstraintOrientation, NSScrollView, NSStackView,
-    NSStackViewDistribution, NSTitlePosition, NSUserInterfaceLayoutOrientation, NSView,
+    NSStackViewDistribution, NSTextField, NSTitlePosition, NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSArray, NSEdgeInsets, NSSize};
 
@@ -101,9 +101,20 @@ pub fn card(rows: Vec<View>) -> View {
     b.setBoxType(NSBoxType::Custom);
     b.setTitlePosition(NSTitlePosition::NoTitle);
     b.setContentViewMargins(NSSize::new(0.0, 0.0));
-    b.setBorderWidth(0.0);
+    // The ground alone is too faint for someone who asked for more contrast.
+    b.setBorderWidth(if super::strong_contrast() { 1.0 } else { 0.0 });
+    b.setBorderColor(&NSColor::separatorColor());
     b.setCornerRadius(RADIUS);
     b.setFillColor(&NSColor::quaternarySystemFillColor());
+    let inner = NSView::new(mtm());
+    let content = group(rows);
+    pin(&inner, &content.0, NSEdgeInsets { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0 }, true);
+    b.setContentView(Some(&inner));
+    View(Retained::into_super(b))
+}
+
+/// Rows of a card that are shown and hidden together. Lines separate them.
+pub fn group(rows: Vec<View>) -> View {
     let mut lines = Vec::new();
     for (i, r) in rows.into_iter().enumerate() {
         if i > 0 {
@@ -122,11 +133,7 @@ pub fn card(rows: Vec<View>) -> View {
         }
         lines.push(r);
     }
-    let inner = NSView::new(mtm());
-    let content = sections(0.0, lines);
-    pin(&inner, &content.0, NSEdgeInsets { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0 }, true);
-    b.setContentView(Some(&inner));
-    View(Retained::into_super(b))
+    sections(0.0, lines)
 }
 
 /// Corners and side margins of cards. A control in a corner keeps the same center.
@@ -135,18 +142,29 @@ const INSET: f64 = 14.0;
 
 /// A row of a card: name and explanation on the left, a control on the right.
 pub fn line(title: &str, note: &str, control: Option<View>) -> View {
-    let note = (!note.is_empty()).then(|| Label::new(note, Style::Note));
-    live_line(title, note.as_ref(), control)
+    row_of(title, note, None, control)
 }
 
 /// The same with an explanation that changes. Hide it while there is nothing to say.
 pub fn live_line(title: &str, note: Option<&Label>, control: Option<View>) -> View {
+    row_of(title, "", note, control)
+}
+
+/// The same with an explanation, and below it where the value comes from.
+pub fn line_from(title: &str, note: &str, from: &Label, control: View) -> View {
+    row_of(title, note, Some(from), Some(control))
+}
+
+fn row_of(title: &str, note: &str, live: Option<&Label>, control: Option<View>) -> View {
     let v = NSView::new(mtm());
     let mut texts = Vec::new();
     if !title.is_empty() {
         texts.push(View::from(Label::new(title, Style::Body)));
     }
-    texts.extend(note.map(View::from));
+    if !note.is_empty() {
+        texts.push(View::from(Label::new(note, Style::Note)));
+    }
+    texts.extend(live.map(View::from));
     let left = sections(2.0, texts).0;
     left.setTranslatesAutoresizingMaskIntoConstraints(false);
     v.addSubview(&left);
@@ -159,6 +177,14 @@ pub fn live_line(title: &str, note: Option<&Label>, control: Option<View>) -> Vi
     match control {
         Some(c) => {
             let c = c.0;
+            if c.downcast_ref::<NSTextField>().is_some() {
+                // A value takes just the room it needs, so that it ends where the controls of the other rows do.
+                c.setContentHuggingPriority_forOrientation(600.0, NSLayoutConstraintOrientation::Horizontal);
+                c.setContentCompressionResistancePriority_forOrientation(
+                    600.0,
+                    NSLayoutConstraintOrientation::Horizontal,
+                );
+            }
             c.setTranslatesAutoresizingMaskIntoConstraints(false);
             v.addSubview(&c);
             all.extend([
@@ -181,8 +207,67 @@ pub fn wide(content: View) -> View {
     View(v)
 }
 
+/// Something that needs attention: an orange sign, and the text in its normal color, because orange is hard to read.
+pub fn warning(text: &Label) -> View {
+    let sign = Symbol::new("exclamationmark.triangle", 15.0);
+    sign.tint(Ink::Warning);
+    row(8.0, Align::Center, vec![sign.view(), text.view()])
+}
+
+/// What a page says when it has nothing to show: a symbol, a headline, a short text, and what to do next.
+pub fn empty(symbol: &str, title: &str, text: &str, buttons: Vec<View>) -> View {
+    let mut parts = vec![
+        mark(symbol, 36.0),
+        Label::new(title, Style::Title).centered().wrap(READABLE).view(),
+        Label::new(text, Style::Body).subdued().centered().wrap(READABLE).view(),
+    ];
+    if !buttons.is_empty() {
+        parts.push(row(8.0, Align::Center, buttons));
+    }
+    let texts: Vec<_> = parts[1..3].iter().map(|v| v.0.clone()).collect();
+    let c = stack(parts, true, 10.0);
+    c.setAlignment(NSLayoutAttribute::CenterX);
+    if let Some(sign) = c.arrangedSubviews().iter().next() {
+        c.setCustomSpacing_afterView(16.0, &sign);
+    }
+    // Texts that wrap have no width of their own.
+    for t in texts {
+        t.widthAnchor().constraintEqualToAnchor(&c.widthAnchor()).setActive(true);
+    }
+    let wish = c.widthAnchor().constraintEqualToConstant(READABLE);
+    wish.setPriority(600.0);
+    wish.setActive(true);
+    let v = NSView::new(mtm());
+    c.setTranslatesAutoresizingMaskIntoConstraints(false);
+    v.addSubview(&c);
+    for k in [
+        c.centerXAnchor().constraintEqualToAnchor(&v.centerXAnchor()),
+        c.leadingAnchor().constraintGreaterThanOrEqualToAnchor_constant(&v.leadingAnchor(), INSET),
+        c.topAnchor().constraintEqualToAnchor_constant(&v.topAnchor(), 24.0),
+        v.bottomAnchor().constraintEqualToAnchor_constant(&c.bottomAnchor(), 24.0),
+    ] {
+        k.setActive(true);
+    }
+    View(v)
+}
+
+/// Longer lines of centered text are hard to follow.
+const READABLE: f64 = 420.0;
+
+/// Views below each other, each in the middle.
+pub fn centered(gap: f64, views: Vec<View>) -> View {
+    let s = stack(views, true, gap);
+    s.setAlignment(NSLayoutAttribute::CenterX);
+    View(Retained::into_super(s))
+}
+
 /// A title, a card, and a note below it. Empty texts are left out.
 pub fn section(title: &str, note: &str, content: View) -> View {
+    section_with(title, note, vec![], content)
+}
+
+/// The same with controls for the whole card at the right of the title.
+pub fn section_with(title: &str, note: &str, tools: Vec<View>, content: View) -> View {
     let mut parts = Vec::new();
     let indent = |v: View, top: f64| {
         let holder = NSView::new(mtm());
@@ -190,7 +275,12 @@ pub fn section(title: &str, note: &str, content: View) -> View {
         View(holder)
     };
     if !title.is_empty() {
-        parts.push(indent(Label::new(title, Style::Heading).into(), 0.0));
+        let mut head = vec![Label::new(title, Style::Heading).single_line().into()];
+        if !tools.is_empty() {
+            head.push(spacer());
+            head.extend(tools);
+        }
+        parts.push(indent(row(6.0, Align::Center, head), 0.0));
     }
     parts.push(content);
     if !note.is_empty() {
@@ -220,7 +310,7 @@ pub(super) fn pin(outer: &NSView, inner: &NSView, e: NSEdgeInsets, fill: bool) {
 }
 
 /// Wider content is hard to read.
-const WIDEST: f64 = 720.0;
+const WIDEST: f64 = 600.0;
 
 /// Makes tall content scroll. The content stays in the middle of a wide window.
 pub fn scroller(content: View) -> View {

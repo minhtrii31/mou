@@ -7,6 +7,7 @@ use mou_core::tf;
 use mou_store::Paths;
 use mou_store::journal::Journal;
 use mou_sys::ui::{self, TextArea};
+use mou_uninstall::outside;
 use mou_uninstall::plan::{Places, Plan};
 use mou_uninstall::run::{describe, uninstall};
 use mou_uninstall::system::Mac;
@@ -55,11 +56,11 @@ fn export(paths: &Paths) -> bool {
     }
     // Never replaces a file.
     let copy = std::fs::read(paths.config()).and_then(|t| std::fs::File::create_new(&to)?.write_all(&t));
-    match copy {
+    match &copy {
         Ok(()) => println!("{}", tf!("Saved to {}", to)),
         Err(e) => eprintln!("{}", tf!("{}: {}. Nothing was removed.", to, e)),
     }
-    std::path::Path::new(&to).is_file()
+    copy.is_ok()
 }
 
 fn main() {
@@ -96,14 +97,20 @@ fn main() {
             std::process::exit(2);
         }
     }
+    // Read now, because the app is gone when the window opens.
+    ui::use_icon(&outside::icon());
     let report = uninstall(&places, &mut Mac);
     println!("{}", report.text());
     if has("--window") {
         let area = TextArea::new(t("What was removed"));
-        area.set(&report.text(), false);
+        area.set(&report.text());
         let title =
             if report.is_clean() { t("mou was removed") } else { t("Some parts of mou are still there") };
-        ui::alert(title, "", &[t("OK")], !report.is_clean(), Some((&area.view(), 560.0, 300.0)));
+        ui::alert(title, "", &[t("OK")], !report.is_clean(), Some((&area.view(), 420.0, 220.0)));
+    }
+    // This program may be the copy that mou made for the window. It is the last thing to go.
+    if let Err(e) = outside::remove() {
+        eprintln!("{}: {e}", outside::folder().display());
     }
     std::process::exit(i32::from(!report.is_clean()));
 }

@@ -1,42 +1,22 @@
-//! mou's own pictures: the mouse, the path of one notch, and the stages on which they can be tried.
+//! Pictures that explain a setting: the mouse from above, the path of one notch, and places to try things.
 //!
-//! Ember is always the hand (the wheel, a pressed button), and white or teal is always what the Mac does.
+//! They are drawn with thin lines in the colors of the system. The accent color is for what moves or is in use.
 
 use mou_core::curve::{Drive, LINE_INPUT, Style};
 use mou_core::text::{number, t};
 use mou_core::tf;
 use mou_core::types::{Button, MS};
-use mou_sys::ui::{Canvas, Ink, Painter, Shape, Touch, Type};
+use mou_sys::ui::{Canvas, Ink, Painter, Shape, Style as Text, Touch, Type};
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
 use std::rc::Rc;
 
-pub const EMBER: Ink = Ink::hex(0xFF_8A_4C);
-const EMBER_LIGHT: Ink = Ink::hex(0xFF_B4_8A);
-const EMBER_DEEP: Ink = Ink::hex(0xD9_5F_22);
-pub const TIDE: Ink = Ink::hex(0x1F_8F_8C);
-const WHITE: Ink = Ink::Rgb(1.0, 1.0, 1.0, 1.0);
-const SHADE: Ink = Ink::Rgb(0.02, 0.12, 0.16, 1.0);
+/// How wide the lines of all pictures are.
+const LINE: f64 = 1.25;
 
-/// A curve and the points it was drawn with.
-type Known = (Option<Style>, Vec<(f64, f64)>, f64);
-
-const RADIUS: f64 = 18.0;
-
-/// The ground of every stage, the same as in the app icon.
-fn ground(p: &Painter) -> Shape {
-    let s = Shape::rect(0.0, 0.0, p.width, p.height, RADIUS);
-    if p.dark {
-        p.gradient(&s, Ink::hex(0x1C_7C_77), Ink::hex(0x0B_36_45));
-    } else {
-        p.gradient(&s, Ink::hex(0x2F_B7_A6), Ink::hex(0x14_66_7A));
-    }
-    s
-}
-
-/// Text on the ground. High contrast makes it solid.
-fn chalk(p: &Painter, share: f64) -> Ink {
-    WHITE.faded(if p.strong { 1.0 } else { share })
+/// Lines that only help to read the picture. High contrast makes them clearer.
+fn quiet(p: &Painter) -> Ink {
+    if p.strong { Ink::Secondary } else { Ink::Tertiary }
 }
 
 /// Moves quickly at first and settles gently. From 0 to 1.
@@ -71,8 +51,15 @@ pub const fn part(b: Button) -> (f64, f64) {
 }
 
 /// The mouse from above, `h` points high, centered on a point.
-pub fn mouse(p: &Painter, x: f64, y: f64, h: f64, turn: f64, pose: Pose) {
-    p.placed(x, y, turn, h, || {
+fn mouse(p: &Painter, x: f64, y: f64, h: f64, pose: Pose) {
+    body(p, x, y, h, pose);
+    p.placed(x, y, h, || wheel(p, pose, LINE / h));
+}
+
+/// The mouse without its wheel.
+fn body(p: &Painter, x: f64, y: f64, h: f64, pose: Pose) {
+    let line = LINE / h;
+    p.placed(x, y, h, || {
         // From here on, the mouse is one unit high.
         let half = 0.315;
         // The body, a little wider at the palm than at the fingers.
@@ -87,50 +74,35 @@ pub fn mouse(p: &Painter, x: f64, y: f64, h: f64, turn: f64, pose: Pose) {
             .close();
         // The side buttons lie under the body and stick out on the left.
         for (b, top) in [(Button::FORWARD, -0.105), (Button::BACK, 0.035)] {
-            let down = pose.is_down(b);
-            let s = Shape::rect(-0.335 + if down { 0.012 } else { 0.0 }, top, 0.1, 0.12, 0.028);
-            if down {
-                p.gradient(&s, EMBER_LIGHT, EMBER);
-            } else {
-                p.gradient(&s, Ink::hex(0xC9_DD_DF), Ink::hex(0x9D_BB_C0));
+            let s = Shape::rect(-0.335, top, 0.1, 0.12, 0.028);
+            p.fill(&s, Ink::Background);
+            if pose.is_down(b) {
+                p.fill(&s, Ink::Accent);
             }
+            p.stroke(&s, Ink::Secondary, line);
         }
-        p.shadowed(h * 0.035, h * 0.09, SHADE.faded(0.42), || {
-            p.gradient(&body, Ink::hex(0xFF_FF_FF), Ink::hex(0xD5_E5_E8));
-        });
+        p.fill(&body, Ink::Background);
         p.clipped(&body, || {
-            // A pressed button gets the color of the hand.
             for (b, x) in [(Button::LEFT, -0.4), (Button::RIGHT, 0.0)] {
                 if pose.is_down(b) {
-                    p.gradient(
-                        &Shape::rect(x, -0.55, 0.4, 0.46, 0.0),
-                        EMBER_LIGHT.faded(0.95),
-                        EMBER.faded(0.55),
-                    );
+                    p.fill_faded(&Shape::rect(x, -0.55, 0.4, 0.475, 0.0), Ink::Accent, 0.3);
                 }
             }
-            // Light from above, and shade where the hand rests.
-            p.gradient(&Shape::rect(-0.2, -0.47, 0.4, 0.2, 0.1), WHITE.faded(0.9), WHITE.faded(0.0));
-            p.gradient(&Shape::rect(-0.4, 0.2, 0.8, 0.32, 0.0), SHADE.faded(0.0), SHADE.faded(0.10));
-            let seam = Ink::hex(0x9F_BE_C4);
             let across =
                 Shape::new().from(-0.33, -0.10).curve((-0.14, -0.055), (0.14, -0.055), (0.33, -0.10));
-            p.stroke(&across, seam, 0.010);
-            p.stroke(&Shape::new().from(0.0, -0.5).line(0.0, -0.066), seam, 0.010);
+            p.stroke(&across, quiet(p), line);
+            p.stroke(&Shape::new().from(0.0, -0.5).line(0.0, -0.066), quiet(p), line);
         });
-        p.stroke(&body, WHITE.faded(0.7), 0.006);
-        wheel(p, pose);
+        p.stroke(&body, Ink::Secondary, line);
     });
 }
 
-fn wheel(p: &Painter, pose: Pose) {
+fn wheel(p: &Painter, pose: Pose, line: f64) {
     let (w, h, y) = (0.094, 0.215, part(Button::MIDDLE).1);
-    let slot = Shape::rect(-w / 2.0 - 0.016, y - h / 2.0 - 0.016, w + 0.032, h + 0.032, 0.07);
-    p.gradient(&slot, Ink::hex(0x6E_93_9B), Ink::hex(0xA9_C6_CB));
     let tire = Shape::rect(-w / 2.0, y - h / 2.0, w, h, 0.047);
-    p.gradient(&tire, EMBER_LIGHT, EMBER_DEEP);
+    p.fill(&tire, Ink::Background);
     if pose.is_down(Button::MIDDLE) {
-        p.fill(&tire, WHITE.faded(0.45));
+        p.fill_faded(&tire, Ink::Accent, 0.3);
     }
     p.clipped(&tire, || {
         // The grooves lie on a cylinder, so they get closer to each other at its ends.
@@ -139,12 +111,11 @@ fn wheel(p: &Painter, pose: Pose) {
             let a = (i as f64 + pose.wheel * 1.5) / GROOVES as f64 * std::f64::consts::TAU;
             if a.cos() > 0.0 {
                 let gy = y + a.sin() * h / 2.0;
-                let s = Shape::new().from(-w, gy).line(w, gy);
-                p.stroke(&s, EMBER_DEEP.faded(0.75 * a.cos()), 0.010);
+                p.stroke_faded(&Shape::new().from(-w, gy).line(w, gy), Ink::Accent, line, a.cos());
             }
         }
-        p.gradient_at(&tire, WHITE.faded(0.42), WHITE.faded(0.0), 0.0);
     });
+    p.stroke(&tire, Ink::Accent, line);
 }
 
 /// How a page moves after a notch, for the stage.
@@ -192,9 +163,16 @@ struct Roll {
     turns: Cell<f64>,
     /// The part of a movement that is on the way.
     going: Cell<f64>,
+    /// Whether the picture moves, and when that began, to catch the sheet where it is.
+    running: Cell<bool>,
+    began: Cell<f64>,
 }
 
 impl Roll {
+    fn is_running(&self) -> bool {
+        self.running.get() && Canvas::now() - self.began.get() < SPAN
+    }
+
     /// Share of the distance after some seconds.
     fn share(&self, time: f64) -> f64 {
         let p = self.path.borrow();
@@ -212,37 +190,42 @@ impl Roll {
 #[derive(Clone)]
 pub struct ScrollStage {
     canvas: Canvas,
+    /// What moves, on top of the rest.
+    top: Canvas,
     state: Rc<Roll>,
-    /// When the running movement began, to catch the sheet where it is.
-    began: Rc<Cell<f64>>,
 }
 
-const SCROLL_HEIGHT: f64 = 232.0;
+const SCROLL_HEIGHT: f64 = 190.0;
 
 impl ScrollStage {
     pub fn new() -> Self {
         let state = Rc::new(Roll::default());
         let s = state.clone();
         let canvas = Canvas::new(
-            t("The path of a page in the second after one notch of the wheel"),
+            // The text below it says what it shows.
+            "",
             SCROLL_HEIGHT,
             move |p| scroll_stage(p, &s),
         );
-        let me = Self { canvas, state, began: Rc::default() };
+        let (s, s2) = (state.clone(), state.clone());
+        let top = canvas.moving(
+            move |p| scroll_moving(p, &s),
+            // At the end, the path gets its full color back.
+            move || !s2.is_running() && s2.running.replace(false),
+        );
+        let me = Self { canvas, top, state };
         // A wheel above the sheet moves the sheet; elsewhere it scrolls the page as usual.
-        let (s, c) = (me.state.clone(), me.canvas.clone());
-        let width = Rc::new(Cell::new(0.0));
-        me.canvas.on_touch(move |e| match e {
+        let (s, top) = (me.state.clone(), me.top.clone());
+        me.canvas.on_touch(move |c, e| match e {
             Touch::Scroll { x, y: _, dx, dy, notched } => {
-                width.set(c.width());
-                if x < width.get() - SHEET - 40.0 {
+                if x < c.width() - SHEET - 28.0 {
                     return false;
                 }
                 let d = if s.notch.get().horizontal && dx != 0.0 { dx } else { dy };
                 let d = if notched { d * 12.0 } else { d };
                 s.sheet.set(s.sheet.get() + d);
                 s.turns.set(s.turns.get() - d / 60.0);
-                c.redraw();
+                top.redraw();
                 true
             }
             _ => false,
@@ -264,134 +247,146 @@ impl ScrollStage {
         self.state.path.replace(path);
         self.state.far.set(far);
         self.canvas.redraw();
+        self.top.redraw();
     }
 
     /// One notch, now.
     pub fn play(&self) {
         let s = &self.state;
         // What a running movement has covered so far stays; the rest is added to the new one's start.
-        let since = Canvas::now() - self.began.get();
+        let since = Canvas::now() - s.began.get();
         let done = s.going.get() * s.share(since);
         s.sheet.set(s.sheet.get() + done);
         s.turns.set(s.turns.get() + if s.going.get() == 0.0 { 0.0 } else { 1.0 });
         let n = s.notch.get();
         s.going.set(s.far.get().clamp(8.0, 130.0) * if n.reversed { 1.0 } else { -1.0 });
-        self.began.set(Canvas::now());
-        self.canvas.play(SPAN + 0.05);
+        s.began.set(Canvas::now());
+        s.running.set(self.top.play(SPAN + 0.05));
+        self.canvas.redraw();
     }
 }
 
-const SHEET: f64 = 132.0;
+const SHEET: f64 = 116.0;
 
-fn scroll_stage(p: &Painter, s: &Roll) {
-    let all = ground(p);
-    let n = s.notch.get();
-    let share = s.share(p.time);
-    let moved = s.going.get() * share;
-    let turn = if s.going.get() == 0.0 { 0.0 } else { ease(p.time / 0.12) };
-    p.clipped(&all, || {
-        let right = p.width - SHEET - 34.0;
-        sheet(p, right, 30.0, s.sheet.get() + moved, n.horizontal);
-        let pose = Pose { wheel: (s.turns.get() + turn) * if n.reversed { -1.0 } else { 1.0 }, pressed: 0 };
-        mouse(p, 92.0, 122.0, 168.0, 10.0, pose);
+/// Middle and height of the mouse.
+const MOUSE: (f64, f64, f64) = (72.0, SCROLL_HEIGHT / 2.0, 142.0);
 
-        // The path: time to the right, distance up.
-        let (left, end) = (188.0, right - 34.0);
-        let (top, bottom) = (52.0, 176.0);
-        let at = |x: f64, y: f64| (left + x * (end - left), bottom - y * (bottom - top));
-        let soft = chalk(p, 0.24);
-        p.stroke(&Shape::polyline([at(0.0, 0.0), at(1.0, 0.0)]), soft, 1.0);
-        for i in 0..=4_u32 {
-            let (x, y) = at(f64::from(i) / 4.0, 0.0);
-            p.stroke(&Shape::polyline([(x, y), (x, y + if i % 2 == 0 { 6.0 } else { 3.0 })]), soft, 1.0);
-        }
-        let label = Type::small(chalk(p, 0.78)).anchored(0.5);
-        for (x, text) in [(0.0, "0".to_string()), (0.5, tf!("{} s", number(0.5, 1))), (1.0, tf!("{} s", 1))] {
-            let (x, y) = at(x, 0.0);
-            p.text(&text, x, y + 9.0, label);
-        }
-
-        let path = s.path.borrow();
-        // A weak setting has to look weak.
-        let level = (s.far.get() / FULL).clamp(0.08, 1.0);
-        let at = |x: f64, y: f64| at(x, y * level);
-        let jump = [at(0.0, 0.0), at(0.0, 1.0), at(1.0, 1.0)];
-        if path.is_empty() {
-            p.stroke(&Shape::polyline(jump), chalk(p, 0.95), 4.0);
-        } else {
-            p.stroke(&Shape::polyline(jump), soft, 1.5);
-            let line = |points: &[(f64, f64)]| Shape::polyline(points.iter().map(|q| at(q.0, q.1)));
-            let now = ((p.time / SPAN).min(1.0) * (path.len() - 1) as f64) as usize;
-            let running = p.time < SPAN;
-            // The area makes the shape readable from afar.
-            let area = line(&path).line(at(1.0, 0.0).0, bottom).line(left, bottom).close();
-            p.gradient(&area, WHITE.faded(0.20), WHITE.faded(0.02));
-            p.stroke(&line(&path), chalk(p, if running { 0.35 } else { 0.95 }), 4.0);
-            if running {
-                p.stroke(&line(&path[..=now]), WHITE, 4.0);
-            }
-        }
-        // The hand starts it, and during the movement the dot is where the page is.
-        let (x, y) = if p.time < SPAN { at(p.time / SPAN, share) } else { at(0.0, 0.0) };
-        p.shadowed(1.0, 6.0, SHADE.faded(0.5), || p.fill(&Shape::circle(x, y, 7.0), EMBER));
-        p.stroke(&Shape::circle(x, y, 7.0), WHITE, 2.0);
-    });
+/// The left edge of the sheet, and its distance from the top and the bottom.
+fn sheet_at(p: &Painter) -> (f64, f64) {
+    (p.width - SHEET - 22.0, 20.0)
 }
 
-/// A sheet of paper that scrolls and never ends.
+/// Where a point of the path is: time to the right, distance up.
+fn place(p: &Painter, x: f64, y: f64) -> (f64, f64) {
+    let (left, end) = (156.0, sheet_at(p).0 - 34.0);
+    let (top, bottom) = (26.0, p.height - 38.0);
+    (left + x * (end - left), bottom - y * (bottom - top))
+}
+
+/// How high the path is. A weak setting has to look weak.
+fn level(s: &Roll) -> f64 {
+    (s.far.get() / FULL).clamp(0.08, 1.0)
+}
+
+/// What stays as it is while the page moves.
+fn scroll_stage(p: &Painter, s: &Roll) {
+    let (x, y) = sheet_at(p);
+    let paper = Shape::rect(x, y, SHEET, p.height - 2.0 * y, 8.0);
+    p.fill(&paper, Ink::Background);
+    p.stroke(&paper, quiet(p), 1.0);
+    body(p, MOUSE.0, MOUSE.1, MOUSE.2, Pose::default());
+
+    let at = |x: f64, y: f64| place(p, x, y);
+    p.stroke(&Shape::polyline([at(0.0, 0.0), at(1.0, 0.0)]), quiet(p), 1.0);
+    for i in 0..=4_u32 {
+        let (x, y) = at(f64::from(i) / 4.0, 0.0);
+        let tick = Shape::polyline([(x, y), (x, y + if i % 2 == 0 { 6.0 } else { 3.0 })]);
+        p.stroke(&tick, quiet(p), 1.0);
+    }
+    let label = Type::small(Ink::Text).anchored(0.5);
+    for (x, text) in [(0.0, "0".to_string()), (0.5, tf!("{} s", number(0.5, 1))), (1.0, tf!("{} s", 1))] {
+        let (x, y) = at(x, 0.0);
+        p.text(&text, x, y + 9.0, label);
+    }
+
+    let path = s.path.borrow();
+    let at = |x: f64, y: f64| at(x, y * level(s));
+    let jump = Shape::polyline([at(0.0, 0.0), at(0.0, 1.0), at(1.0, 1.0)]);
+    if path.is_empty() {
+        p.stroke(&jump, Ink::Accent, 2.5);
+    } else {
+        // How far it goes in the end, and that a wheel alone would jump there.
+        p.stroke(&jump, quiet(p), 1.0);
+        let line = Shape::polyline(path.iter().map(|q| at(q.0, q.1)));
+        p.stroke_faded(&line, Ink::Accent, 2.5, if s.is_running() { 0.35 } else { 1.0 });
+    }
+}
+
+/// What moves: the page, the wheel, and the way along the path.
+fn scroll_moving(p: &Painter, s: &Roll) {
+    let n = s.notch.get();
+    let share = s.share(p.time);
+    let turn = if s.going.get() == 0.0 { 0.0 } else { ease(p.time / 0.12) };
+    let (x, y) = sheet_at(p);
+    sheet(p, x, y, s.sheet.get() + s.going.get() * share, n.horizontal);
+    let pose = Pose { wheel: (s.turns.get() + turn) * if n.reversed { -1.0 } else { 1.0 }, pressed: 0 };
+    p.placed(MOUSE.0, MOUSE.1, MOUSE.2, || wheel(p, pose, LINE / MOUSE.2));
+
+    let path = s.path.borrow();
+    let at = |x: f64, y: f64| place(p, x, y * level(s));
+    if p.time < SPAN && !path.is_empty() {
+        let now = (p.time / SPAN * (path.len() - 1) as f64) as usize;
+        p.stroke(&Shape::polyline(path[..=now].iter().map(|q| at(q.0, q.1))), Ink::Accent, 2.5);
+    }
+    // During the movement, the dot is where the page is.
+    let (x, y) = if p.time < SPAN { at(p.time / SPAN, share) } else { at(0.0, 0.0) };
+    let dot = Shape::circle(x, y, 5.0);
+    p.fill(&dot, Ink::Background);
+    p.stroke(&dot, Ink::Accent, 2.0);
+}
+
+/// The lines of a page that scrolls and never ends.
 fn sheet(p: &Painter, x: f64, y: f64, offset: f64, horizontal: bool) {
-    let paper = Shape::rect(x, y, SHEET, p.height, 12.0);
-    p.shadowed(6.0, 18.0, SHADE.faded(0.45), || {
-        p.fill(&paper, if p.dark { Ink::hex(0xE4_EE_EF) } else { WHITE });
-    });
-    let line = Ink::hex(0xC3_D6_D9);
+    // Inside of the edge.
+    let paper = Shape::rect(x + 0.5, y + 0.5, SHEET - 1.0, p.height - 2.0 * y - 1.0, 7.5);
     p.clipped(&paper, || {
         const WIDTHS: [f64; 9] = [0.52, 0.0, 0.92, 1.0, 0.86, 0.97, 0.58, 0.0, 0.0];
-        const STEP: f64 = 15.0;
+        const STEP: f64 = 13.0;
         let block = STEP * WIDTHS.len() as f64;
         let width = SHEET - 28.0;
         let (dx, dy) = if horizontal { (offset, 0.0) } else { (0.0, offset) };
+        // One shape for each color, which is much faster than a line at a time.
+        let (mut heads, mut lines) = (Shape::new(), Shape::new());
         for b in -1..=3 {
             for c in if horizontal { -1..=1 } else { 0..=0 } {
                 for (i, w) in WIDTHS.iter().enumerate().filter(|w| *w.1 > 0.0) {
                     let ly = y + 16.0 + dy.rem_euclid(block) + f64::from(b) * block + i as f64 * STEP;
                     let lx = x + 14.0 + dx.rem_euclid(SHEET) + f64::from(c) * SHEET;
-                    let (h, ink) = if i == 0 { (8.0, TIDE) } else { (5.0, line) };
-                    p.fill(&Shape::rect(lx, ly, width * w, h, 3.0), ink);
+                    let all = if i == 0 { &mut heads } else { &mut lines };
+                    *all = std::mem::take(all).from(lx, ly).line(lx + width * w, ly);
                 }
             }
         }
+        p.stroke(&heads, Ink::Accent, 2.0);
+        p.stroke(&lines, quiet(p), 2.0);
     });
 }
 
-/// A small picture of a curve. `look` gives the curve and whether it is the chosen one.
-pub fn curve_tile(look: impl Fn() -> (Option<Style>, bool) + 'static) -> Canvas {
-    let known: RefCell<Known> = RefCell::default();
-    Canvas::new("", 54.0, move |p| {
-        let (curve, chosen) = look();
-        let (w, h) = (p.width - 6.0, p.height - 6.0);
-        let tile = Shape::rect(3.0, 3.0, w, h, 9.0);
-        if p.dark {
-            p.gradient(&tile, Ink::hex(0x1C_7C_77), Ink::hex(0x0F_46_55));
-        } else {
-            p.gradient(&tile, Ink::hex(0x36_BB_AA), Ink::hex(0x1D_7A_89));
-        }
-        let at = |x: f64, y: f64| (12.0 + x * (w - 18.0), 3.0 + h - 9.0 - y * (h - 18.0));
-        let mut k = known.borrow_mut();
-        if curve.is_some() && k.0 != curve {
-            let (path, far) = curve.map(path).unwrap_or_default();
-            // The root keeps weak styles visible next to strong ones.
-            *k = (curve, path, (far / FARTHEST).sqrt().clamp(0.15, 1.0));
-        }
-        let line = match curve {
-            Some(_) => Shape::polyline(k.1.iter().map(|q| at(q.0, q.1 * k.2))),
-            None => Shape::polyline([at(0.0, 0.0), at(0.0, 1.0), at(1.0, 1.0)]),
-        };
-        p.stroke(&line, chalk(p, if chosen { 1.0 } else { 0.8 }), 2.5);
-        if chosen {
-            p.stroke(&Shape::rect(1.5, 1.5, p.width - 3.0, p.height - 3.0, 10.5), Ink::Accent, 3.0);
-        }
-    })
+/// How wide and how high the picture of a curve in a menu is.
+pub const CURVE: (f64, f64) = (30.0, 22.0);
+
+/// A small picture of the usual curve of a character.
+pub fn curve(style: Style) -> impl Fn(&Painter) + 'static {
+    let (path, far) = path(style);
+    // The root keeps weak styles visible next to strong ones.
+    let level = (far / FARTHEST).sqrt().clamp(0.3, 1.0);
+    // The characters differ in the beginning. After that, all of them stand still.
+    let path: Vec<_> = path.into_iter().filter(|q| q.0 <= 0.5).map(|q| (q.0 * 2.0, q.1)).collect();
+    move |p| {
+        let at =
+            |q: &(f64, f64)| (2.0 + q.0 * (p.width - 4.0), p.height - 3.0 - q.1 * level * (p.height - 6.0));
+        p.stroke(&Shape::polyline(path.iter().map(at)), Ink::Text, LINE);
+    }
 }
 
 /// Leaves a mark where the pointer was, at even time steps.
@@ -404,62 +399,115 @@ pub struct PointerStage {
 const STEP: f64 = 0.02;
 const FADE: f64 = 0.9;
 
+/// How long the picture takes to change between the explanation and the trail.
+const TURN: f64 = 0.25;
+
+/// A place of the pointer on the clock of the picture.
+#[derive(Clone, Copy, Debug)]
+struct Spot {
+    time: f64,
+    x: f64,
+    y: f64,
+    /// The pointer has come in here, so there is no way from the spot before.
+    first: bool,
+}
+
 #[derive(Default)]
 struct Trail {
-    /// Time and place, newest last.
-    points: RefCell<VecDeque<(f64, f64, f64)>>,
+    /// Newest last.
+    spots: RefCell<VecDeque<Spot>>,
+    /// Whether the pointer is here, and since when.
+    here: Cell<(bool, f64)>,
+    /// The number at the corner. It follows the real one slowly enough to be read.
+    shown: Cell<(f64, f64)>,
+    /// Between the explanation and the trail, as the lower picture shows it.
+    drawn: Cell<f64>,
 }
 
 impl Trail {
+    fn add(&self, time: f64, x: f64, y: f64) {
+        let first = !self.here.get().0;
+        if first {
+            self.turn(true, time);
+        }
+        let mut s = self.spots.borrow_mut();
+        // Two events can come with the same time.
+        if s.back().is_some_and(|q| q.time >= time) {
+            s.pop_back();
+        }
+        s.push_back(Spot { time, x, y, first });
+        while s.front().is_some_and(|q| time - q.time > FADE + 0.2) {
+            s.pop_front();
+        }
+    }
+
+    /// The pointer has come or gone. A change on the way turns around where it is.
+    fn turn(&self, here: bool, now: f64) {
+        let done = self.live(now);
+        let done = if here { done } else { 1.0 - done };
+        self.here.set((here, now - done * TURN));
+    }
+
+    /// 0 shows the explanation, 1 the trail.
+    fn live(&self, now: f64) -> f64 {
+        let (here, since) = self.here.get();
+        if since == 0.0 {
+            return 0.0;
+        }
+        let share = ((now - since) / TURN).clamp(0.0, 1.0);
+        if here { share } else { 1.0 - share }
+    }
+
+    /// Where the pointer was. Not after the last event: the next one would move a mark that is already there,
+    /// and the trail would twitch.
     fn at(&self, time: f64) -> Option<(f64, f64)> {
-        let p = self.points.borrow();
-        let i = p.partition_point(|q| q.0 <= time);
-        let (a, b) = (p.get(i.checked_sub(1)?)?, p.get(i));
-        // Without a later point, the pointer still rests here.
-        let Some(b) = b else { return Some((a.1, a.2)) };
-        let s = (time - a.0) / (b.0 - a.0).max(1e-6);
-        Some((a.1 + (b.1 - a.1) * s, a.2 + (b.2 - a.2) * s))
+        let p = self.spots.borrow();
+        let i = p.partition_point(|q| q.time <= time);
+        let (a, b) = (p.get(i.checked_sub(1)?)?, p.get(i)?);
+        if b.first {
+            return None;
+        }
+        let s = (time - a.time) / (b.time - a.time).max(1e-6);
+        Some((a.x + (b.x - a.x) * s, a.y + (b.y - a.y) * s))
     }
 
     /// Points per second during the last tenth of a second.
     fn speed(&self, now: f64) -> f64 {
-        let p = self.points.borrow();
-        let recent: Vec<_> = p.iter().filter(|q| now - q.0 < 0.1).collect();
-        recent.windows(2).map(|w| (w[1].1 - w[0].1).hypot(w[1].2 - w[0].2)).sum::<f64>() / 0.1
+        let p = self.spots.borrow();
+        let recent: Vec<_> = p.iter().filter(|q| now - q.time < 0.1).collect();
+        let way = |w: &[&Spot]| if w[1].first { 0.0 } else { (w[1].x - w[0].x).hypot(w[1].y - w[0].y) };
+        recent.windows(2).map(way).sum::<f64>() / 0.1
+    }
+
+    /// The speed for the corner, smoothed and in steps of ten.
+    fn number(&self, now: f64) -> f64 {
+        let (old, before) = self.shown.get();
+        let new = old + (self.speed(now) - old) * (1.0 - (-(now - before).max(0.0) / 0.12).exp());
+        self.shown.set((new, now));
+        (new / 10.0).round() * 10.0
     }
 }
 
 impl PointerStage {
     pub fn new() -> Self {
         let trail = Rc::new(Trail::default());
-        let (tr, tr2) = (trail.clone(), trail);
+        let (tr, tr2, tr3, tr4) = (trail.clone(), trail.clone(), trail.clone(), trail);
         let canvas = Canvas::new(
             t("An area to try the pointer. It shows how fast the pointer moves."),
-            190.0,
+            POINTER_HEIGHT,
             move |p| pointer_stage(p, &tr),
         );
-        let c = canvas.clone();
-        canvas.on_touch(move |e| {
-            let mut points = tr2.points.borrow_mut();
+        let top = canvas
+            .moving(move |p| pointer_moving(p, &tr3), move || tr4.live(Canvas::now()) != tr4.drawn.get());
+        canvas.on_touch(move |_, e| {
             match e {
-                Touch::Move(x, y) => {
-                    let now = Canvas::now();
-                    points.push_back((now, x, y));
-                    while points.front().is_some_and(|q| now - q.0 > FADE + 0.2) {
-                        points.pop_front();
-                    }
-                    drop(points);
-                    c.keep_moving(FADE + 0.1);
-                    true
-                }
-                Touch::Leave => {
-                    points.clear();
-                    drop(points);
-                    c.redraw();
-                    false
-                }
-                _ => false,
+                Touch::Move { x, y, at } => tr2.add(at, x, y),
+                // The marks fade as always.
+                Touch::Leave => tr2.turn(false, Canvas::now()),
+                _ => return false,
             }
+            top.keep_moving(FADE + TURN);
+            true
         });
         Self { canvas }
     }
@@ -469,63 +517,82 @@ impl PointerStage {
     }
 }
 
+const POINTER_HEIGHT: f64 = 168.0;
+
+/// A fine grid gives the eye something to measure with.
+fn grid(p: &Painter) -> Shape {
+    let mut grid = Shape::new();
+    let mut x = (p.width / 2.0) % 24.0;
+    while x < p.width {
+        let mut y = 12.0;
+        while y < p.height {
+            grid = grid.and(&Shape::circle(x, y, 0.75));
+            y += 24.0;
+        }
+        x += 24.0;
+    }
+    grid
+}
+
+fn ring(p: &Painter, x: f64, y: f64) {
+    p.fill(&Shape::circle(x, y, 4.0), Ink::Accent);
+    p.stroke(&Shape::circle(x, y, 11.0), Ink::Accent, LINE);
+}
+
+/// The grid and the explanation. They only change when the pointer comes or goes.
 fn pointer_stage(p: &Painter, trail: &Trail) {
-    let all = ground(p);
+    let live = trail.live(Canvas::now());
+    trail.drawn.set(live);
+    let live = ease(live);
+    p.faint(0.25 + 0.75 * live, || p.fill(&grid(p), quiet(p)));
+    p.faint(1.0 - live, || example(p));
+}
+
+fn pointer_moving(p: &Painter, trail: &Trail) {
     let now = Canvas::now();
-    let middle = p.width / 2.0;
-    p.clipped(&all, || {
-        // A fine grid gives the eye something to measure with.
-        let mut x = middle % 24.0;
-        while x < p.width {
-            let mut y = 11.0;
-            while y < p.height {
-                p.fill(&Shape::circle(x, y, 0.8), chalk(p, 0.2));
-                y += 24.0;
-            }
-            x += 24.0;
-        }
-        if trail.points.borrow().is_empty() {
-            let big = Type { size: 17.0, weight: 0.3, ink: WHITE, anchor: 0.0 };
-            p.text(t("Move the pointer here"), 28.0, p.height / 2.0 - 22.0, big);
-            let small = Type { size: 12.0, weight: 0.0, ink: chalk(p, 0.85), anchor: 0.0 };
-            p.text(t("Wide gaps are fast, narrow gaps are slow."), 28.0, p.height / 2.0 + 4.0, small);
-            // An example of what will be seen: fast in the middle, slow at both ends.
-            let at = |s: f64| {
-                let x = s * s * (3.0 - 2.0 * s);
-                let y = 0.5 - 0.33 * (x * 5.2 - 0.6).sin();
-                (p.width - 316.0 + x * 270.0, y * p.height)
-            };
-            for i in 0..=26 {
-                let s = f64::from(i) / 26.0;
-                let (x, y) = at(s);
-                p.fill(&Shape::circle(x, y, 1.6 + 1.9 * s), WHITE.faded(0.25 + 0.6 * s));
-            }
-            let (x, y) = at(1.0);
-            p.stroke(&Shape::circle(x, y, 13.0), EMBER, 2.5);
-            return;
-        }
-        // The steps stay where they are instead of moving along with the clock.
-        let first = ((now - FADE) / STEP).ceil();
-        let count = (FADE / STEP) as i32;
-        let marks: Vec<(f64, f64, f64)> = (0..count)
-            .filter_map(|i| {
-                let at = (first + f64::from(i)) * STEP;
-                trail.at(at).map(|q| (1.0 - (now - at) / FADE, q.0, q.1))
-            })
-            .collect();
-        for w in marks.windows(2) {
-            let s = Shape::polyline([(w[0].1, w[0].2), (w[1].1, w[1].2)]);
-            p.stroke(&s, WHITE.faded(0.35 * w[1].0), 1.5);
-        }
-        for (life, x, y) in &marks {
-            p.fill(&Shape::circle(*x, *y, 1.5 + 2.0 * life), WHITE.faded(*life));
-        }
-        if let Some((x, y)) = trail.at(now) {
-            p.stroke(&Shape::circle(x, y, 13.0), EMBER, 2.5);
-        }
-        let text = tf!("{} points per second", trail.speed(now).round());
-        p.text(&text, p.width - 16.0, p.height - 26.0, Type::small(chalk(p, 0.85)).anchored(1.0));
+    let live = ease(trail.live(now));
+
+    // The marks stay where they are instead of moving along with the clock.
+    let first = ((now - FADE) / STEP).ceil();
+    let marks = (0..(FADE / STEP) as i32).filter_map(|i| {
+        let at = (first + f64::from(i)) * STEP;
+        let life = 1.0 - (now - at) / FADE;
+        trail.at(at).map(|q| (q.0, q.1, 1.4 + 1.6 * life, life))
     });
+    p.dots(Ink::Accent, marks);
+    p.faint(live, || {
+        if let Some(q) = trail.spots.borrow().back() {
+            ring(p, q.x, q.y);
+        }
+        let text = tf!("{} points per second", trail.number(now));
+        let small = Type { style: Text::Note, ink: Ink::Text, anchor: 1.0 };
+        p.text(&text, p.width - 14.0, p.height - 24.0, small);
+    });
+}
+
+/// What to do here, and an example of what will be seen: slow at first, then faster.
+fn example(p: &Painter) {
+    let title = Type { style: Text::Heading, ink: Ink::Text, anchor: 0.0 };
+    let (head, note) = (t("Move the pointer here"), t("Wide gaps are fast, narrow gaps are slow."));
+    p.text(head, 22.0, p.height / 2.0 - 19.0, title);
+    p.text(note, 22.0, p.height / 2.0 + 3.0, Type::small(Ink::Text));
+    let left = 22.0 + p.text_size(note, Type::small(Ink::Text)).0 + 36.0;
+    let width = (p.width - left - 40.0).clamp(0.0, 280.0);
+    let left = p.width - 40.0 - width;
+    let at = |s: f64| {
+        let x = s * s * (3.0 - 2.0 * s);
+        (left + x * width, (0.5 - 0.3 * (x * 5.2 - 0.6).sin()) * p.height)
+    };
+    p.dots(
+        Ink::Accent,
+        (0..=26).map(|i| {
+            let s = f64::from(i) / 26.0;
+            let (x, y) = at(s);
+            (x, y, 1.4 + 1.4 * s, 0.3 + 0.7 * s)
+        }),
+    );
+    let (x, y) = at(1.0);
+    ring(p, x, y);
 }
 
 /// The mouse with lines from its buttons to the places where controls say what they do.
@@ -535,12 +602,12 @@ pub struct ButtonStage {
 }
 
 /// Distance of the labels from the middle, and the height of each: right side first.
-pub const REACH: f64 = 118.0;
+pub const REACH: f64 = 104.0;
 pub const CALLS: [(Button, f64, bool); 4] = [
-    (Button::MIDDLE, 66.0, true),
-    (Button::RIGHT, 150.0, true),
-    (Button::FORWARD, 104.0, false),
-    (Button::BACK, 184.0, false),
+    (Button::MIDDLE, 60.0, true),
+    (Button::RIGHT, 132.0, true),
+    (Button::FORWARD, 88.0, false),
+    (Button::BACK, 160.0, false),
 ];
 
 impl ButtonStage {
@@ -548,11 +615,10 @@ impl ButtonStage {
     pub fn new(used: impl Fn(Button) -> bool + 'static) -> Self {
         let pressed = Rc::new(Cell::new(0_u32));
         let down = pressed.clone();
-        let canvas = Canvas::new(t("The mouse from above, with what its buttons do"), 262.0, move |p| {
+        let canvas = Canvas::new(t("The mouse from above, with what its buttons do"), 226.0, move |p| {
             button_stage(p, down.get(), &used);
         });
-        let c = canvas.clone();
-        canvas.on_touch(move |e| {
+        canvas.on_touch(move |c, e| {
             let bits = pressed.get();
             let now = match e {
                 Touch::Button(b, true) if b < 5 => bits | 1 << b,
@@ -573,59 +639,20 @@ impl ButtonStage {
 }
 
 fn button_stage(p: &Painter, pressed: u32, used: &dyn Fn(Button) -> bool) {
-    let all = ground(p);
-    p.clipped(&all, || {
-        let (x, y, h) = (p.width / 2.0, 136.0, 214.0);
-        mouse(p, x, y, h, 0.0, Pose { wheel: 0.0, pressed });
-        for (b, ly, right) in CALLS {
-            let (px, py) = part(b);
-            let (px, py) = (x + px * h, y + py * h);
-            let side = if right { 1.0 } else { -1.0 };
-            let end = (x + side * (REACH - 10.0), ly);
-            let lit = used(b) || pressed & (1 << b.0) != 0;
-            let line =
-                Shape::new().from(px, py).curve((px + side * 34.0, py), (end.0 - side * 34.0, end.1), end);
-            // A line has to be visible on the white mouse and on the ground.
-            p.stroke(&line, SHADE.faded(0.22), 3.5);
-            p.stroke(&line, if lit { EMBER } else { WHITE }, 1.5);
-            p.fill(&Shape::circle(px, py, 4.5), if lit { EMBER } else { Ink::hex(0x4C_7F_88) });
-            p.stroke(&Shape::circle(px, py, 4.5), WHITE, 1.5);
-            let name =
-                Type { size: 11.0, weight: 0.23, ink: chalk(p, 0.92), anchor: if right { 0.0 } else { 1.0 } };
-            p.text(&crate::ui::action::button_title(b), x + side * (REACH + 4.0), ly - 34.0, name);
-        }
-    });
-}
-
-/// The picture at the top of the setup window: the app icon, opened up.
-pub fn welcome() -> Canvas {
-    Canvas::new("", 214.0, |p| {
-        let s = Shape::rect(0.0, 0.0, p.width, p.height, 0.0);
-        if p.dark {
-            p.gradient(&s, Ink::hex(0x1C_7C_77), Ink::hex(0x0B_36_45));
-        } else {
-            p.gradient(&s, Ink::hex(0x2F_B7_A6), Ink::hex(0x14_66_7A));
-        }
-        // The path of the icon, drawn once from the left to the right.
-        let shown = ease(p.time / 1.1);
-        let (w, h) = (p.width, p.height);
-        let line = Shape::new()
-            .from(-20.0, h - 26.0)
-            .curve((w * 0.22, h - 26.0), (w * 0.24, h * 0.40), (w * 0.5, h * 0.40))
-            .curve((w * 0.72, h * 0.40), (w * 0.82, h * 0.26), (w + 20.0, h * 0.26));
-        p.clipped(&Shape::rect(-20.0, 0.0, (w + 40.0) * shown, h, 0.0), || {
-            p.stroke(&line, WHITE.faded(0.30), 13.0);
-        });
-        mouse(p, w / 2.0, h / 2.0 + 12.0, 168.0, 14.0, Pose { wheel: shown * 2.0, pressed: 0 });
-    })
-}
-
-/// A device, drawn small.
-pub fn portrait() -> Canvas {
-    Canvas::new("", 112.0, |p| {
-        ground(p);
-        mouse(p, p.width / 2.0, p.height / 2.0, 84.0, 10.0, Pose::default());
-    })
+    let (x, y, h) = (p.width / 2.0, p.height / 2.0, 186.0);
+    mouse(p, x, y, h, Pose { wheel: 0.0, pressed });
+    for (b, ly, right) in CALLS {
+        let (px, py) = part(b);
+        let (px, py) = (x + px * h, y + py * h);
+        let side = if right { 1.0 } else { -1.0 };
+        let end = (x + side * (REACH - 8.0), ly);
+        let ink = if used(b) || pressed & (1 << b.0) != 0 { Ink::Accent } else { Ink::Secondary };
+        let line = Shape::new().from(px, py).curve((px + side * 30.0, py), (end.0 - side * 30.0, end.1), end);
+        p.stroke(&line, ink, LINE);
+        p.fill(&Shape::circle(px, py, 3.0), ink);
+        let name = Type::small(Ink::Text).anchored(if right { 0.0 } else { 1.0 });
+        p.text(&crate::ui::action::button_title(b), x + side * (REACH + 2.0), ly - 32.0, name);
+    }
 }
 
 #[cfg(test)]
@@ -657,9 +684,38 @@ mod tests {
     #[test]
     fn the_trail_knows_where_the_pointer_was() {
         let tr = Trail::default();
-        tr.points.borrow_mut().extend([(1.0, 0.0, 0.0), (2.0, 10.0, 20.0)]);
+        tr.add(1.0, 0.0, 0.0);
+        tr.add(2.0, 10.0, 20.0);
         assert_eq!(tr.at(0.5), None);
         assert_eq!(tr.at(1.5), Some((5.0, 10.0)));
-        assert_eq!(tr.at(9.0), Some((10.0, 20.0)));
+        assert_eq!(tr.at(9.0), None, "nothing is guessed after the last event");
+    }
+
+    #[test]
+    fn a_later_event_moves_no_mark() {
+        let tr = Trail::default();
+        let places = [(1.0, 0.0), (1.016, 8.0), (1.033, 30.0), (1.05, 31.0)];
+        let mut marks: Vec<(f64, (f64, f64))> = vec![];
+        for (time, x) in places {
+            tr.add(time, x, 0.0);
+            for (at, place) in &marks {
+                assert_eq!(tr.at(*at), Some(*place));
+            }
+            marks =
+                (0..60).map(|i| 1.0 + f64::from(i) / 1000.0).filter_map(|t| Some((t, tr.at(t)?))).collect();
+        }
+        assert!(marks.len() > 40);
+    }
+
+    #[test]
+    fn coming_back_draws_no_line_across() {
+        let tr = Trail::default();
+        tr.add(1.0, 0.0, 0.0);
+        tr.turn(false, 1.1);
+        assert!(tr.live(1.1) > 0.3 && tr.live(1.5) == 0.0);
+        tr.add(1.6, 300.0, 0.0);
+        assert_eq!(tr.at(1.3), None);
+        assert_eq!(tr.speed(1.6), 0.0);
+        assert_eq!(tr.live(2.0), 1.0);
     }
 }

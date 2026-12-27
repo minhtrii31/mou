@@ -9,7 +9,7 @@ ENGLISH
 4. mou opens and shows how to give it the permission it needs.
 
 You do this once. Only do it if you got mou from someone you trust.
-To remove mou, choose General > Uninstall mou… in its settings.
+To remove mou, choose Settings > Advanced > Uninstall mou….
 
 
 TIẾNG VIỆT
@@ -21,4 +21,4 @@ TIẾNG VIỆT
 4. mou mở ra và chỉ cách cấp quyền mà nó cần.
 
 Bạn chỉ phải làm một lần. Chỉ làm khi bạn nhận mou từ người mình tin.
-Muốn gỡ mou, chọn Cài đặt chung > Gỡ cài đặt mou… trong phần cài đặt của mou.
+Muốn gỡ mou, chọn Cài đặt > Nâng cao > Gỡ cài đặt mou….

@@ -42,9 +42,9 @@ fn import_file(app: &App, file: &Path) {
         .map(|n| format!("{} {n}", if n.lost { t("Not converted:") } else { t("Different:") }))
         .collect();
     let area = TextArea::new(t("Settings that were not converted exactly"));
-    area.set(&list.join("\n\n"), false);
+    area.set(&list.join("\n\n"));
     let view = area.view();
-    let extra = (!list.is_empty()).then_some((&view, 520.0, 220.0));
+    let extra = (!list.is_empty()).then_some((&view, 420.0, 200.0));
     let answer = ui::alert(
         &tf!("Import {} rules?", i.config.rules.len()),
         &format!(
@@ -80,18 +80,18 @@ fn accepts_programs(c: &Config) -> bool {
         return true;
     }
     let area = TextArea::new(t("What the file can start"));
-    area.set(&programs.join("\n"), false);
+    area.set(&programs.join("\n"));
     let view = area.view();
     let answer = ui::alert(
         t("This file can start programs"),
         t(
             "Its buttons run the shell commands and open the files below. Use the file only if you know what they do.",
         ),
-        &[t("Cancel"), t("Use the File")],
+        &[t("Use the File"), t("Cancel")],
         true,
-        Some((&view, 520.0, 160.0)),
+        Some((&view, 420.0, 140.0)),
     );
-    answer == Answer(1)
+    answer == Answer(0)
 }
 
 /// Uses a config file of mou.

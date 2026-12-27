@@ -231,6 +231,9 @@ const BACK: f64 = 0.85;
 pub const LINE_INPUT: f64 = 36.0;
 /// The wheel counts as turning for this long after an event.
 const TURNING: Ns = 40 * MS;
+/// After a pause this long, the next notch is a new turn. In between it is partly the old one: nobody turns evenly
+/// to the millisecond, and a hard limit makes the page jump between fast and slow.
+const PAUSE: Ns = 50 * MS;
 /// Input this close together adds up to a faster turn; time constant in ms.
 const MEMORY: f64 = 50.0;
 /// Resistance in px/s. It takes the slow end off the run-out, where a page would only creep.
@@ -298,6 +301,8 @@ pub struct Drive {
     recent: f64,
     total: f64,
     last: Ns,
+    /// The speed at which a page without inertia stopped. It goes on with that if the wheel still turns.
+    stopped: f64,
     /// Where the page was when the last input came. Frames are drawn ahead of time, so this can be later than
     /// the input, and what follows from the input counts in full from here.
     from: Ns,
@@ -318,6 +323,7 @@ impl Drive {
             recent: 0.0,
             total: 0.0,
             last: 0,
+            stopped: 0.0,
             from: 0,
             grid: 0,
             previous: 0.0,
@@ -343,8 +349,9 @@ impl Drive {
         self.active && t <= self.from + TURNING
     }
 
+    /// Stops at once. The next notch is a new turn.
     pub fn stop(&mut self) {
-        self.active = false;
+        *self = Self::new(self.style);
     }
 
     /// Input at time `t`; [`LINE_INPUT`] is one line.
@@ -362,21 +369,29 @@ impl Drive {
             let asked = self.pace.speed(input).abs();
             input *= (1.0 - self.velocity.abs() / asked).max(BACK);
         }
-        if !self.active || against {
-            *self = Self { grid: t, active: true, ..Self::new(self.style) };
+        if against || self.recent * input < 0.0 {
+            self.stop();
+        }
+        if !self.active {
+            // The page can stand still between two notches of one turn.
+            let Self { recent, total, last, stopped, .. } = *self;
+            *self = Self { grid: t, active: true, recent, total, last, stopped, ..Self::new(self.style) };
         }
         let pause = t.saturating_sub(self.last);
-        if pause > TURNING {
-            (self.recent, self.total) = (0.0, 0.0);
-        } else {
-            self.recent *= (-(pause as f64) / (MEMORY * MS as f64)).exp();
+        // 1 while the wheel turns, 0 for a new turn.
+        let same = 1.0 - (pause.saturating_sub(TURNING) as f64 / (PAUSE - TURNING) as f64).min(1.0);
+        self.recent *= same * (-(pause as f64) / (MEMORY * MS as f64)).exp();
+        self.total *= same;
+        if self.velocity == 0.0 {
+            self.velocity = self.stopped * same;
         }
         self.recent += input;
         self.total += input;
         // Many small events in a row are one fast turn, but never more than the wheel has said.
         let sum = (self.recent.abs() * 4.0 / 3.0).min(self.total.abs()).max(input.abs()).copysign(input);
         let asked = self.pace.speed(sum);
-        self.wanted = if pause > TURNING && self.velocity != 0.0 { self.keep_up(asked) } else { asked };
+        let new = if self.velocity == 0.0 { asked } else { self.keep_up(asked) };
+        self.wanted = new + (asked - new) * same;
         self.last = t;
         self.from = self.grid.max(t);
     }
@@ -406,6 +421,9 @@ impl Drive {
             self.velocity += (self.wanted - self.velocity) * self.pace.follow;
             self.velocity
         } else {
+            if self.pace.keep == 0.0 && self.velocity != 0.0 {
+                self.stopped = self.velocity;
+            }
             self.velocity *= self.pace.keep;
             if self.velocity.abs() <= DRAG {
                 // The rest of the last pixel, so that the end does not depend on the frames.
@@ -643,6 +661,29 @@ mod tests {
                 let got = *turn(style, lines, 120).last().unwrap();
                 assert!((got / want - 1.0).abs() < 0.09, "{style:?}: {got} instead of {want}");
             }
+        }
+    }
+
+    /// Nobody turns a wheel evenly to the millisecond, so a slightly longer pause must not change much.
+    #[test]
+    fn a_slightly_slower_turn_is_only_slightly_shorter() {
+        let own = Feel { response: 0.13, speed: 0.13, acceleration: 0.13, inertia: 0.13 };
+        let short = |s: Style| Style { feel: Feel { inertia: 0.0, ..s.feel }, ..s };
+        let mine = Style { kind: Smoothing::Custom, feel: own };
+        let way = |s: Style, gap: u64| {
+            let lines: Vec<_> = (0..12).map(|i| (i * gap * MS, 1.0)).collect();
+            *turn(s, &lines, 120).last().unwrap()
+        };
+        for s in styles().chain([mine]).flat_map(|s| [s, short(s)]) {
+            let ways: Vec<f64> = (34..=60).map(|gap| way(s, gap)).collect();
+            for (i, w) in ways.windows(2).enumerate() {
+                assert!(w[1] > w[0] * 0.72, "{s:?}: {} px at {} ms, then {}", w[0], i + 34, w[1]);
+            }
+        }
+        // Reference distances for a notch, as above.
+        for (gap, want) in [(38, 75.5), (42, 59.5), (44, 60.5), (46, 41.8), (55, 21.5)] {
+            let got = way(mine, gap) / 12.0;
+            assert!((got / want - 1.0).abs() < 0.25, "{gap} ms: {got} instead of {want}");
         }
     }
 

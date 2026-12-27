@@ -4,6 +4,7 @@ use crate::{Paths, write_atomically};
 use mou_core::config::{Config, ConfigError, parse, render, update_text};
 use mou_core::text::t;
 use mou_core::tf;
+use std::cell::RefCell;
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -21,6 +22,8 @@ pub struct Store {
     text: String,
     config: Arc<Config>,
     error: Option<ConfigError>,
+    /// The names of the history, because the interface asks for them all the time.
+    history: RefCell<Option<Vec<Version>>>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -36,7 +39,13 @@ impl Store {
     pub fn open(paths: Paths) -> Result<Self, String> {
         std::fs::create_dir_all(&paths.data)
             .map_err(|e| tf!("{} cannot be created: {}", paths.data.display(), e))?;
-        let mut s = Self { paths, text: String::new(), config: Arc::new(Config::starter()), error: None };
+        let mut s = Self {
+            paths,
+            text: String::new(),
+            config: Arc::new(Config::starter()),
+            error: None,
+            history: RefCell::default(),
+        };
         if !s.paths.config().exists() {
             let text = render(&s.config);
             write_atomically(&s.paths.config(), text.as_bytes())
@@ -64,6 +73,7 @@ impl Store {
 
     /// Reads the file again.
     pub fn reload(&mut self) -> Result<Loaded, String> {
+        self.history.replace(None);
         let file = self.paths.config();
         let text = match std::fs::read(&file) {
             Ok(t) => String::from_utf8(t).unwrap_or_else(|e| {
@@ -146,6 +156,7 @@ impl Store {
         for old in versions.iter().skip((self.config.general.keep_versions as usize).max(1) - 1) {
             let _ = std::fs::remove_file(self.file(&old.name));
         }
+        self.history.replace(None);
     }
 
     fn file(&self, name: &str) -> PathBuf {
@@ -154,6 +165,10 @@ impl Store {
 
     /// Newest first. The first one is in use.
     pub fn versions(&self) -> Vec<Version> {
+        self.history.borrow_mut().get_or_insert_with(|| self.read_versions()).clone()
+    }
+
+    fn read_versions(&self) -> Vec<Version> {
         let Ok(list) = std::fs::read_dir(self.paths.history()) else { return Vec::new() };
         let mut out: Vec<Version> = list
             .flatten()

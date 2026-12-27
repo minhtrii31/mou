@@ -11,6 +11,17 @@ pub struct KnownWheel {
     pub kind: WheelKind,
 }
 
+/// How the user left the main window.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Window {
+    pub page: String,
+    /// Left, bottom, width, height.
+    pub frame: Option<[f64; 4]>,
+    pub sidebar_hidden: bool,
+    pub sidebar_width: Option<f64>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Content {
@@ -27,6 +38,9 @@ pub struct Content {
     pub last_update_check: u64,
     pub retry_update_at: u64,
     pub skipped_update: Option<String>,
+    /// Whether the user has seen the first settings.
+    pub welcomed: bool,
+    pub window: Window,
 }
 
 /// After this many quick crashes, mou starts paused.
@@ -110,6 +124,33 @@ mod tests {
         State::open(&f).started();
         State::open(&f).stable();
         assert!(!State::open(&f).started());
+    }
+
+    #[test]
+    fn the_window_is_remembered_and_older_files_still_work() {
+        let f = crate::test_folder("window").join("state.json");
+        std::fs::write(&f, r#"{"profile": "Work", "crashes": 1}"#).unwrap();
+        let mut s = State::open(&f);
+        assert_eq!((s.content().profile.as_deref(), &s.content().window), (Some("Work"), &Window::default()));
+        let w = Window {
+            page: "rules".into(),
+            frame: Some([10.0, 20.0, 900.5, 700.0]),
+            sidebar_hidden: true,
+            sidebar_width: Some(230.0),
+        };
+        s.change(|c| c.window = w.clone()).unwrap();
+        assert_eq!(State::open(&f).content().window, w);
+        assert_eq!(State::open(&f).content().crashes, 1);
+    }
+
+    #[test]
+    fn the_first_settings_are_shown_once() {
+        let f = crate::test_folder("welcomed").join("state.json");
+        std::fs::write(&f, r#"{"crashes": 0}"#).unwrap();
+        let mut s = State::open(&f);
+        assert!(!s.content().welcomed);
+        s.change(|c| c.welcomed = true).unwrap();
+        assert!(State::open(&f).content().welcomed);
     }
 
     #[test]

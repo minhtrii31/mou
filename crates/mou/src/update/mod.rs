@@ -67,7 +67,7 @@ impl Failure {
             Self::Rollback => t(
                 "macOS could not put the previous version back. Both copies were kept. Open mou from its original location.",
             ),
-            Self::Interrupted => t("The update was interrupted. You can check again in General."),
+            Self::Interrupted => t("The update was interrupted. You can check again in Settings."),
             Self::Worker => t("Could not start the update. Try again later."),
         }
     }
@@ -93,6 +93,7 @@ pub(crate) struct Updates {
     dir: PathBuf,
     phase: Cell<Phase>,
     automatic: Cell<bool>,
+    result: RefCell<Option<String>>,
     prepared: RefCell<Option<Install>>,
     launching: RefCell<Option<Launch>>,
     timer: Timer,
@@ -104,6 +105,7 @@ impl Updates {
             dir: paths.data.join("update"),
             phase: Cell::new(Phase::Idle),
             automatic: Cell::new(false),
+            result: RefCell::default(),
             prepared: RefCell::default(),
             launching: RefCell::default(),
             timer: Timer::new(|| act(App::update_tick)),
@@ -128,11 +130,30 @@ fn due_in(state: &Content, interval: u64, now: u64) -> u64 {
     state.last_update_check.saturating_add(interval).saturating_sub(now)
 }
 
+/// How long to wait after a check that did not work. Something wrong at GitHub does not go away as fast as a bad connection.
+fn retry_after(e: Failure) -> u64 {
+    if e == Failure::Package(package::Error::Network) { HOUR } else { 24 * HOUR }
+}
+
 fn notice(title: &str, detail: &str) {
     ui::alert(title, detail, &[t("OK")], false, None);
 }
 
 impl App {
+    /// Says how a check ended: next to its button if that is on screen, and otherwise in a message.
+    fn say(&self, title: &str, detail: &str) {
+        if !self.interface.shows_updates() {
+            return notice(title, detail);
+        }
+        self.updates.result.replace(Some(format!("{title}. {detail}")));
+        self.refresh();
+    }
+
+    /// How the last check ended, as long as nothing new has started.
+    pub fn update_result(&self) -> Option<String> {
+        self.updates.result.borrow().clone()
+    }
+
     pub fn update_status_text(&self) -> String {
         match self.updates.phase.get() {
             Phase::Idle => "",
@@ -145,8 +166,21 @@ impl App {
         .into()
     }
 
+    #[cfg(debug_assertions)]
+    pub(crate) fn pretend_phase(&self, name: &str) {
+        self.updates.phase.set(match name {
+            "checking" => Phase::Checking,
+            "downloading" => Phase::Downloading,
+            "waiting" => Phase::Waiting,
+            "verifying" => Phase::Verifying,
+            "opening" => Phase::Opening,
+            _ => return,
+        });
+    }
+
     fn phase(&self, next: Phase) {
         self.updates.phase.set(next);
+        self.updates.result.replace(None);
         self.schedule_update();
         self.refresh();
     }
@@ -262,11 +296,12 @@ impl App {
         let checking = self.updates.phase.get() == Phase::Checking;
         log::line(&format!("update: {e:?}"));
         self.phase(Phase::Idle);
-        if checking && self.updates.automatic.get() && e == Failure::Package(package::Error::Network) {
+        // Nobody asked for a check in the background, so nobody needs to hear that it did not work. The next one follows.
+        if checking && self.updates.automatic.get() {
             return;
         }
         let title = if checking { t("Could not check for updates") } else { t("Could not update mou") };
-        notice(title, e.message());
+        self.say(title, e.message());
     }
 
     fn remember(&self, change: impl FnOnce(&mut Content)) -> bool {
@@ -285,11 +320,7 @@ impl App {
         }
         if !self.remember(|s| {
             s.last_update_check = now();
-            s.retry_update_at = if matches!(result, Err(Failure::Package(package::Error::Network))) {
-                now() + HOUR
-            } else {
-                0
-            };
+            s.retry_update_at = result.as_ref().err().map_or(0, |e| now() + retry_after(*e));
         }) {
             return;
         }
@@ -300,7 +331,7 @@ impl App {
         if package::version(&r.version) <= package::version(CURRENT) {
             self.phase(Phase::Idle);
             if !auto {
-                notice(t("mou is up to date"), &tf!("You’re using mou {}.", CURRENT));
+                self.say(t("mou is up to date"), &tf!("You’re using mou {}.", CURRENT));
             }
             return;
         }
@@ -448,5 +479,14 @@ mod tests {
         state.retry_update_at = now + HOUR;
         assert_eq!(due_in(&state, 30 * 24 * HOUR, now), HOUR);
         assert_eq!(due_in(&state, 30 * 24 * HOUR, now + HOUR), 0);
+        // After any failure, the next try comes within a day, also with a long interval.
+        for e in [
+            Failure::Package(package::Error::Network),
+            Failure::Package(package::Error::Http),
+            Failure::Worker,
+        ] {
+            state.retry_update_at = now + retry_after(e);
+            assert!((HOUR..=24 * HOUR).contains(&due_in(&state, 30 * 24 * HOUR, now)));
+        }
     }
 }
