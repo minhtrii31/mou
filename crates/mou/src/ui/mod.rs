@@ -118,6 +118,17 @@ impl Interface {
         self.show_window(app, None);
     }
 
+    /// Somebody opened mou although it runs. The news can come late, so the settings that are open stay in front.
+    pub fn reopen(&self, app: &App) {
+        let prefs = self.prefs.borrow().clone().filter(|p| p.window().is_visible());
+        let setup = self.setup().is_some_and(|s| s.window().is_visible());
+        match prefs {
+            // The windows come to the front in the order they have.
+            Some(_) if !setup && !setup::is_missing(app.status()) => mou_sys::ui::activate(),
+            _ => self.show_main(app),
+        }
+    }
+
     pub(crate) fn setup(&self) -> Option<Rc<setup::Setup>> {
         self.setup.borrow().clone()
     }

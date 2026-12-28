@@ -211,6 +211,11 @@ pub fn on_main(f: impl FnOnce() + Send + 'static) {
     dispatch2::DispatchQueue::main().exec_async(move || guard((), f));
 }
 
+/// Brings mou and its windows to the front, in the order they have.
+pub fn activate() {
+    NSApplication::sharedApplication(mtm()).activate();
+}
+
 pub fn quit() {
     NSApplication::sharedApplication(mtm()).terminate(None::<&AnyObject>);
 }

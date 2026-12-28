@@ -13,7 +13,7 @@ Found a security problem? Please don't open an issue. [SECURITY.md](SECURITY.md)
 ## Suggesting something
 
 Describe what you want to do with your mouse and what is in the way, not only the setting you have in mind. mou stays small on
-purpose.
+purpose. [The design document](docs/DESIGN.md) lists what was left out.
 
 ## Sending code
 

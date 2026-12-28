@@ -107,6 +107,7 @@ Các tài liệu dưới đây viết bằng tiếng Anh.
 | [Cập nhật](docs/UPDATES.md) | Cách mou tìm và cài bản mới |
 | [Gỡ mou](docs/UNINSTALL.md) | Trình gỡ cài đặt và tên từng tệp |
 | [Tự build](docs/BUILDING.md) | Từ mã nguồn đến ứng dụng đã ký |
+| [Thiết kế](docs/DESIGN.md) | Tóm tắt cách mou hoạt động |
 | [Lịch sử thay đổi](CHANGELOG.md) | Mỗi phiên bản có gì mới |
 
 ## Góp ý và đóng góp

@@ -16,8 +16,8 @@ mod tabs;
 mod window;
 
 pub use app::{
-    Event, animation_allowed, macos_language, on_main, open_url, opened_at_login, quit, reveal, run,
-    strong_contrast, system_language,
+    Event, activate, animation_allowed, macos_language, on_main, open_url, opened_at_login, quit, reveal,
+    run, strong_contrast, system_language,
 };
 pub use canvas::{Canvas, Ink, Painter, Shape, Touch, Type};
 pub use controls::{

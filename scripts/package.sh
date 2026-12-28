@@ -4,14 +4,15 @@ set -euo pipefail
 source "${0:A:h}/env.sh"
 cd "$MOU_APP"
 ./scripts/build.sh --share
-app="$MOU_ROOT/.build/share/mou.app"
+# Spotlight leaves out folders with this ending, so nobody finds a second mou.
+app="$MOU_ROOT/.build/share.noindex/mou.app"
 codesign --verify --strict --deep --all-architectures -R='identifier "local.mou.app" and certificate leaf = H"10b5151d4f93cd644760f8a64aa0a9c91ab0e3f5"' "$app"
 if grep -rqaF "$HOME" "$app" || grep -rqaE 'MOU_UPDATE_URL|MOU_TEST_ALERT|127\.0\.0\.1|localhost' "$app"; then
   echo "The release contains a development path or test endpoint." >&2
   exit 1
 fi
 version="$(plutil -extract CFBundleShortVersionString raw "$app/Contents/Info.plist")"
-folder="$MOU_ROOT/.build/disk"
+folder="$MOU_ROOT/.build/disk.noindex"
 out="$MOU_ROOT/.build/release"
 rm -rf "$folder" "$out"
 mkdir -p "$folder" "$out"

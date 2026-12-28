@@ -264,6 +264,13 @@ impl Interface {
         let e = self.editor.borrow().clone();
         say("  remove it", e.is_some_and(|e| e.window().click("Remove")) && maps() == last);
 
+        self.show_settings(app, None);
+        let first = || kept(&self.prefs).is_some_and(|p| p.window().is_first());
+        say("the settings open in front of the main window", first());
+        self.reopen(app);
+        say("  and stay there when mou is opened again", first());
+        kept(&self.prefs).iter().for_each(|p| p.window().close());
+
         // The panel in the menu bar, through the session that macOS has for it.
         w.close();
         let menu = &self.menu;

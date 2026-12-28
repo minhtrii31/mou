@@ -104,6 +104,7 @@ The same keys continue.
 | [Updates](docs/UPDATES.md) | How mou finds and installs new versions |
 | [Removing mou](docs/UNINSTALL.md) | The uninstaller, and every file by name |
 | [Building](docs/BUILDING.md) | From source to a signed app |
+| [Design](docs/DESIGN.md) | How mou works, in short |
 | [Changelog](CHANGELOG.md) | What changed in each version |
 
 ## Contributing

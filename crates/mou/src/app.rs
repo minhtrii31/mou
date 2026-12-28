@@ -174,7 +174,7 @@ pub fn on_event(e: Event) {
     let Some(a) = app() else { return };
     match e {
         Event::Started => {}
-        Event::Reopened => a.interface.show_main(&a),
+        Event::Reopened => a.interface.reopen(&a),
         Event::Quitting => a.quit(),
         Event::WillSleep => {
             // A button that is released during sleep would otherwise stay down.

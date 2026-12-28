@@ -346,6 +346,8 @@ impl Window {
             count_open(1);
         }
         self.window.makeKeyAndOrderFront(None::<&AnyObject>);
+        // While another app is in front, macOS would leave the window behind it until mou is active.
+        self.window.orderFrontRegardless();
         NSApplication::sharedApplication(mtm()).activate();
     }
 
@@ -376,6 +378,13 @@ impl Window {
 
     pub fn is_visible(&self) -> bool {
         self.window.isVisible()
+    }
+
+    /// Whether it is above all other windows of mou.
+    #[cfg(debug_assertions)]
+    pub fn is_first(&self) -> bool {
+        let all = NSApplication::sharedApplication(mtm()).orderedWindows();
+        all.iter().next().is_some_and(|w| w.windowNumber() == self.window.windowNumber())
     }
 
     /// Moves to where another window is, with the title bar at the same place.

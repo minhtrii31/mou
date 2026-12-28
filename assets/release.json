@@ -1,5 +1,5 @@
 {
-  "version": "1.4.0",
-  "en": "mou in the menu bar opens a panel of Liquid Glass, like Wi-Fi and sound.\nThe switch, the settings for the app in front, and profiles are all in it.",
-  "vi": "Bấm mou trên thanh menu sẽ mở bảng Liquid Glass như Wi-Fi và âm thanh.\nCông tắc, cài đặt cho ứng dụng đang mở và hồ sơ đều nằm trong đó."
+  "version": "1.4.1",
+  "en": "The panel in the menu bar stays open after a click. In 1.4.0, it could close again at once.\nThe settings open in front, no longer behind the main window or another app.",
+  "vi": "Bảng trên thanh menu mở ra và ở yên sau khi bấm. Ở bản 1.4.0, bảng có thể tự đóng ngay.\nCài đặt mở ra ở trên cùng, không còn bị cửa sổ chính hay app khác che."
 }

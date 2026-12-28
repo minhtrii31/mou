@@ -589,19 +589,26 @@ impl Shared {
     /// the icon takes it away, and macOS says nothing about them.
     fn watch(&self, icon: NSRect) {
         let me = self.me.clone();
+        // The panel opens while the button is still down. Letting go of that first click must not count as a second one.
+        let pressed = Cell::new(false);
         let seen = block2::RcBlock::new(move |e: std::ptr::NonNull<NSEvent>| {
             guard((), || {
                 let Some(me) = me.upgrade() else { return };
                 // SAFETY: AppKit passes a valid event.
-                let up = unsafe { e.as_ref() }.r#type() == NSEventType::LeftMouseUp;
+                let kind = unsafe { e.as_ref() }.r#type();
                 let at = NSEvent::mouseLocation();
                 let on = |from: f64, length: f64, at: f64| (from..=from + length).contains(&at);
                 let (o, size) = (icon.origin, icon.size);
-                match (on(o.x, size.width, at.x) && on(o.y, size.height, at.y), up) {
-                    // The menu bar has to see this click first. With the panel already gone, it would open it again.
-                    (true, true) => me.soon.set(Some(time::now() + 100 * MS)),
-                    (false, false) => me.soon.set(Some(time::now())),
-                    _ => {}
+                let on_icon = on(o.x, size.width, at.x) && on(o.y, size.height, at.y);
+                if kind == NSEventType::LeftMouseUp {
+                    if pressed.take() && on_icon {
+                        // The menu bar has to see this click first. With the panel already gone, it would open it again.
+                        me.soon.set(Some(time::now() + 100 * MS));
+                    }
+                } else if on_icon {
+                    pressed.set(kind == NSEventType::LeftMouseDown);
+                } else {
+                    me.soon.set(Some(time::now()));
                 }
             });
         });
