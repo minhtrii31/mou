@@ -25,11 +25,11 @@ impl Activity {
 }
 
 impl Inputs {
-    /// Run on the main thread. The tap only gets the shared timestamps.
-    pub fn watch(&mut self, id: DeviceId, info: &DeviceInfo) -> Option<MouseInput> {
+    /// Run on the main thread. The tap only gets the shared timestamps. `motion` is for [`Self::recent`].
+    pub fn watch(&mut self, id: DeviceId, info: &DeviceInfo, motion: bool) -> Option<MouseInput> {
         let activity = Arc::<Activity>::default();
         let handle = activity.clone();
-        let input = MouseInput::watch(info, move |button, t| handle.note(button, t))?;
+        let input = MouseInput::watch(info, motion, move |button, t| handle.note(button, t))?;
         self.0.push((id, activity));
         Some(input)
     }

@@ -12,8 +12,8 @@ use mou_store::state;
 use mou_sys::runloop::Timer;
 use mou_sys::time;
 use mou_sys::ui::{
-    Align, Holder, Label, List, MenuButton, Place, Shell, Style, Switch, Tab, Tool, ToolKind, View, Window,
-    row, scroller, sections, spacer,
+    self, Align, Holder, Label, List, MenuButton, Place, Shell, Style, Switch, Tab, Tool, ToolKind, View,
+    Window, row, scroller, sections, spacer,
 };
 use std::cell::{Cell, OnceCell, RefCell};
 
@@ -235,6 +235,11 @@ impl Main {
         self.pages.iter().filter_map(OnceCell::get).find_map(|p| p.live.as_ref())
     }
 
+    #[cfg(debug_assertions)]
+    pub fn fills_window(&self) -> bool {
+        self.page().view.fills_its_place()
+    }
+
     /// How the user leaves the window.
     pub fn left_as(&self) -> state::Window {
         state::Window {
@@ -282,11 +287,15 @@ impl Main {
         let page = self.page();
         // The banner moves to the page that is open.
         page.banner.set(self.banner.view());
-        self.shell.show_page(&self.tabs[i], &page.view);
+        let changed = self.shell.show_page(&self.tabs[i], &page.view);
         let inspecting = PAGES[i] == "inspector";
         app.events.send(Message::Trace(inspecting));
         self.clock.set(inspecting.then(|| time::now() + SEC / 4));
-        self.refresh(app);
+        if changed {
+            ui::at_once(|| self.refresh(app));
+        } else {
+            self.refresh(app);
+        }
         self.window().show();
     }
 

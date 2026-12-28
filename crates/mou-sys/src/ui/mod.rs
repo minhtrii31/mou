@@ -31,6 +31,8 @@ pub use layout::{
     Align, Holder, card, centered, column, empty, equal_row, group, line, line_from, live_line, padded, row,
     scroller, section, section_with, sections, spacer, warning, wide,
 };
+#[cfg(debug_assertions)]
+pub use menu::main_menu_titles;
 pub use menu::{Item, Menu, MenuButton, Standard, open_menu, set_main_menu};
 pub use panel::StatusMenu;
 pub use shell::{Shell, Tool, ToolKind};
@@ -62,6 +64,27 @@ pub(crate) const fn pretends(_: &str) -> bool {
     false
 }
 
+thread_local! {
+    static AT_ONCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Views that `f` shows, hides, or changes do so without a movement. For content that has just appeared as a whole.
+pub fn at_once<T>(f: impl FnOnce() -> T) -> T {
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            AT_ONCE.set(self.0);
+        }
+    }
+    let _before = Before(AT_ONCE.replace(true));
+    f()
+}
+
+/// Whether a change of a single view is shown as a movement.
+pub(crate) fn changes_move() -> bool {
+    !AT_ONCE.get() && animation_allowed()
+}
+
 /// Anything that can be placed in a window.
 #[derive(Clone)]
 pub struct View(pub(crate) Retained<NSView>);
@@ -76,7 +99,7 @@ impl View {
         if self.0.isHidden() == hidden {
             return;
         }
-        let window = self.0.window().filter(|w| w.isVisible() && animation_allowed());
+        let window = self.0.window().filter(|w| w.isVisible() && changes_move());
         let Some(root) = window.and_then(|w| w.contentView()) else { return self.0.setHidden(hidden) };
         let v = self.0.clone();
         let changes = block2::RcBlock::new(move |c: std::ptr::NonNull<NSAnimationContext>| {
@@ -88,6 +111,15 @@ impl View {
             root.layoutSubtreeIfNeeded();
         });
         NSAnimationContext::runAnimationGroup(&changes);
+    }
+
+    /// Whether it is as large as the view around it, once everything is laid out.
+    #[cfg(debug_assertions)]
+    pub fn fills_its_place(&self) -> bool {
+        // SAFETY: the superview is only used during this call.
+        let Some(outer) = (unsafe { self.0.superview() }) else { return false };
+        outer.layoutSubtreeIfNeeded();
+        !self.0.isHidden() && self.0.frame() == outer.bounds()
     }
 
     /// New content fades in, so that the eye notices the change.

@@ -1,16 +1,16 @@
 //! The main window: a sidebar with pages, a toolbar, and the page itself.
 
 use super::controls::{font, symbol_image};
-use super::layout::pin;
+use super::layout::{edges, pin};
 use super::table::Cell;
 use super::{Ink, Style, Tab, Target, View, Window, attach, mtm, ns};
 use crate::guard::guard;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
-use objc2::{DefinedClass, MainThreadOnly, define_class, msg_send, sel};
+use objc2::{DefinedClass, MainThreadOnly, Message, define_class, msg_send, sel};
 use objc2_app_kit::{
     NSAccessibility, NSAnimatablePropertyContainer, NSControlTextEditingDelegate, NSImage, NSImageView,
-    NSLineBreakMode, NSScrollView, NSSplitView, NSSplitViewController, NSSplitViewItem,
+    NSLayoutConstraint, NSLineBreakMode, NSScrollView, NSSplitView, NSSplitViewController, NSSplitViewItem,
     NSSplitViewItemAccessoryViewController, NSTableColumn, NSTableView, NSTableViewDataSource,
     NSTableViewDelegate, NSTableViewRowSizeStyle, NSTableViewStyle, NSTextField, NSToolbar,
     NSToolbarDelegate, NSToolbarDisplayMode, NSToolbarFlexibleSpaceItemIdentifier, NSToolbarItem,
@@ -21,6 +21,7 @@ use objc2_foundation::{
     NSArray, NSEdgeInsets, NSIndexSet, NSInteger, NSNotification, NSObject, NSObjectProtocol, NSString,
 };
 use std::cell::{Cell as Flag, RefCell};
+use std::rc::Rc;
 
 /// Called with the ID of a page.
 type OnPage = Box<dyn Fn(&'static str)>;
@@ -223,6 +224,42 @@ pub struct Shell {
     content: Retained<NSView>,
     side: Retained<NSSplitViewItem>,
     split: Retained<NSSplitView>,
+    pages: Rc<RefCell<Vec<Kept>>>,
+}
+
+/// A page that has been open. It stays in the window, because taking it out and putting it back makes macOS lay out all of it
+/// again. While hidden it keeps its size, so that it costs nothing when the window changes.
+#[derive(Clone)]
+struct Kept {
+    view: Retained<NSView>,
+    follows: [Retained<NSLayoutConstraint>; 2],
+    /// Width and height.
+    keeps: [Retained<NSLayoutConstraint>; 2],
+}
+
+impl Kept {
+    fn new(content: &NSView, view: &NSView) -> Self {
+        let none = NSEdgeInsets { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0 };
+        let [top, left, bottom, right] = edges(content, view, none, true);
+        [&top, &left, &bottom, &right].iter().for_each(|c| c.setActive(true));
+        let keeps = [view.widthAnchor(), view.heightAnchor()].map(|a| a.constraintEqualToConstant(0.0));
+        Self { view: view.retain(), follows: [bottom, right], keeps }
+    }
+
+    fn show(&self, on: bool) {
+        if self.view.isHidden() != on {
+            return;
+        }
+        let size = self.view.frame().size;
+        let (old, new) = if on { (&self.keeps, &self.follows) } else { (&self.follows, &self.keeps) };
+        old.iter().for_each(|c| c.setActive(false));
+        if !on {
+            self.keeps[0].setConstant(size.width);
+            self.keeps[1].setConstant(size.height);
+        }
+        new.iter().for_each(|c| c.setActive(true));
+        self.view.setHidden(!on);
+    }
 }
 
 impl Shell {
@@ -305,7 +342,8 @@ impl Shell {
         w.setToolbarStyle(NSWindowToolbarStyle::Unified);
         table.reloadData();
         w.setInitialFirstResponder(Some(&table));
-        let me = Self { window, table, source, content, side, split: split.splitView() };
+        let me =
+            Self { window, table, source, content, side, split: split.splitView(), pages: Rc::default() };
         me.set_sidebar_width(SIDEBAR_AT_FIRST);
         me
     }
@@ -318,8 +356,8 @@ impl Shell {
         self.source.ivars().on_page.replace(Some(Box::new(f)));
     }
 
-    /// Shows a page, which should be a scroller.
-    pub fn show_page(&self, t: &Tab, page: &View) {
+    /// Shows a page, which should be a scroller. Returns whether another one was there before.
+    pub fn show_page(&self, t: &Tab, page: &View) -> bool {
         let i = self.source.ivars();
         let at = i.entries.iter().position(|e| matches!(e, Entry::Page(p) if p.id == t.id));
         if let Some(at) = at {
@@ -328,14 +366,21 @@ impl Shell {
             i.quiet.set(false);
         }
         self.window.raw().setTitle(&ns(&t.title));
-        let same = self.content.subviews().iter().any(|v| v == page.0);
-        if !same {
-            for v in &self.content.subviews() {
-                v.removeFromSuperview();
-            }
-            pin(&self.content, &page.0, NSEdgeInsets { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0 }, true);
-            page.appear();
+        // AppKit may call back, so nothing stays borrowed.
+        let kept = self.pages.borrow().clone();
+        let old = kept.iter().find(|k| k.view == page.0);
+        if old.is_some_and(|k| !k.view.isHidden()) {
+            return false;
         }
+        kept.iter().for_each(|k| k.show(false));
+        if let Some(k) = old {
+            k.show(true);
+        } else {
+            let new = Kept::new(&self.content, &page.0);
+            self.pages.borrow_mut().push(new);
+        }
+        page.appear();
+        true
     }
 
     pub fn is_sidebar_hidden(&self) -> bool {

@@ -37,7 +37,7 @@ undocumented_unsafe_blocks = "deny"
 
 [profile.release]
 opt-level = 3
-lto = "thin"
+lto = "fat"
 codegen-units = 1
 debug = "line-tables-only"
 # Unwinding stays on: a panic must be caught before it reaches a C callback.

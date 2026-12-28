@@ -24,18 +24,18 @@ struct Observer {
     down: Cell<u32>,
 }
 
-/// Subscribe only to buttons and the X and Y axes, even on a composite receiver.
-fn elements() -> CFRetained<CFArray<CFDictionary<CFString, CFNumber>>> {
+/// Subscribe only to buttons, and with `motion` to the X and Y axes, even on a composite receiver.
+fn elements(motion: bool) -> CFRetained<CFArray<CFDictionary<CFString, CFNumber>>> {
     let page = CFString::from_str("UsagePage");
     let usage = CFString::from_str("Usage");
     let buttons = CFNumber::new_i64(9);
     let desktop = CFNumber::new_i64(1);
     let axis = |n| CFDictionary::from_slices(&[&*page, &*usage], &[&*desktop, &*CFNumber::new_i64(n)]);
-    CFArray::from_retained_objects(&[
-        CFDictionary::from_slices(&[&*page], &[&*buttons]),
-        axis(0x30),
-        axis(0x31),
-    ])
+    let mut all = vec![CFDictionary::from_slices(&[&*page], &[&*buttons])];
+    if motion {
+        all.extend([axis(0x30), axis(0x31)]);
+    }
+    CFArray::from_retained_objects(&all)
 }
 
 unsafe extern "C" fn input(context: *mut c_void, result: i32, _: *mut c_void, value: ffi::Ref) {
@@ -80,9 +80,11 @@ unsafe extern "C" fn input(context: *mut c_void, result: i32, _: *mut c_void, va
 }
 
 impl MouseInput {
-    /// Reports button transitions or motion (`None`) in the same Mach ticks as RawEvent::timestamp on Apple Silicon.
+    /// Reports button transitions, and with `motion` also movement (`None`), in the same Mach ticks as
+    /// RawEvent::timestamp on Apple Silicon. Movement wakes the main thread for every report of the mouse.
     pub fn watch(
         info: &DeviceInfo,
+        motion: bool,
         callback: impl Fn(Option<(Button, bool)>, u64) + 'static,
     ) -> Option<Self> {
         MainThreadMarker::new()?;
@@ -91,7 +93,7 @@ impl MouseInput {
         let mode = unsafe { kCFRunLoopCommonModes }?;
         let device = rawhid::mouse_device(info)?;
         let p = cf::ptr(&*device);
-        let matching = elements();
+        let matching = elements(motion);
         let observer = Box::new(Observer { callback: Rc::new(callback), down: Cell::new(0) });
         let context = std::ptr::from_ref(&*observer).cast_mut().cast();
         // SAFETY: option 0 shares the device. The array contains HID element dictionaries. The

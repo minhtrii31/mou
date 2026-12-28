@@ -141,8 +141,10 @@ struct Timers {
     frame: Timer,
     /// Looks after the taps.
     health: Timer,
-    /// The pointer has stopped; ask what is under it now.
+    /// The pointer has moved since the last look.
     hover: Timer,
+    /// Windows have had time to open or close.
+    opened: Timer,
     traces: Timer,
 }
 
@@ -173,6 +175,10 @@ struct Worker {
     rehearsal: Option<[DeviceId; 2]>,
     uses: Uses,
     last_look: Ns,
+    /// The timer for the next look is set.
+    look_is_due: bool,
+    /// The device that moved the pointer last.
+    moved_by: Option<DeviceId>,
     pointer: Point,
     capture: Option<Capture>,
     traces: Vec<Trace>,
@@ -239,6 +245,8 @@ impl Worker {
                 rehearsal: None,
                 uses: Uses::default(),
                 last_look: 0,
+                look_is_due: false,
+                moved_by: None,
                 pointer: Point::default(),
                 capture: None,
                 traces: vec![],
@@ -257,8 +265,9 @@ impl Worker {
         w.borrow_mut().timers = Some(Timers {
             deadline: timer(Self::deadline),
             frame: timer(Self::fallback_frame),
-            health: timer(Self::health),
-            hover: timer(Self::look),
+            health: timer(Self::health).with_leeway(HEALTH_INTERVAL / 5),
+            hover: timer(Self::look_after_moving),
+            opened: timer(Self::look),
             traces: timer(Self::send_traces),
         });
         w.borrow_mut().configure(config);
@@ -731,18 +740,33 @@ impl Worker {
         if !self.uses.app && !self.uses.focus {
             return;
         }
+        self.moved_by = device;
         if t >= self.last_look + LOOK_INTERVAL {
-            self.last_look = t;
-            let focus = self.uses.focus.then(|| self.engine.settings(device)).and_then(|s| {
-                let p = &s.pointer;
-                p.focus_follows.then_some(hover::Focus { delay: p.focus_delay, raise: p.focus_raise })
-            });
-            let _ = self.hover.send(hover::Message::Pointer { at: self.pointer, focus });
+            self.look_at_pointer(t);
+        } else if !self.look_is_due {
+            // Also ask where the pointer comes to rest. One timer is enough for all movements until then.
+            self.look_is_due = true;
+            if let Some(timers) = &self.timers {
+                timers.hover.set(Some(self.last_look + LOOK_INTERVAL));
+            }
         }
-        // Also ask where the pointer comes to rest.
-        if let Some(timers) = &self.timers {
-            timers.hover.set(Some(t + LOOK_INTERVAL));
+    }
+
+    fn look_after_moving(&mut self) {
+        // A movement may have been quicker than the timer.
+        if std::mem::take(&mut self.look_is_due) {
+            self.look_at_pointer(time::now());
         }
+    }
+
+    fn look_at_pointer(&mut self, t: Ns) {
+        self.last_look = t;
+        self.look_is_due = false;
+        let focus = self.uses.focus.then(|| self.engine.settings(self.moved_by)).and_then(|s| {
+            let p = &s.pointer;
+            p.focus_follows.then_some(hover::Focus { delay: p.focus_delay, raise: p.focus_raise })
+        });
+        let _ = self.hover.send(hover::Message::Pointer { at: self.pointer, focus });
     }
 
     fn look(&mut self) {
@@ -759,7 +783,7 @@ impl Worker {
         if self.uses.app
             && let Some(timers) = &self.timers
         {
-            timers.hover.set(Some(time::now() + 400 * MS));
+            timers.opened.set(Some(time::now() + 400 * MS));
         }
     }
 
@@ -806,6 +830,36 @@ mod tests {
     fn display(id: u32, name: &str, x: f64) -> Display {
         let frame = Rect { x, y: 0.0, w: 100.0, h: 100.0 };
         Display { id, name: name.into(), frame, usable: frame }
+    }
+
+    #[test]
+    fn a_moving_pointer_is_looked_up_now_and_then_and_where_it_stops() {
+        let (actions, _a) = channel();
+        let (hover, looks) = channel();
+        let c =
+            mou_core::config::parse("version = 1\n[[rule]]\npointer.focus-follows-pointer = true\n").unwrap();
+        let repeat = RepeatTiming { delay: 1, interval: 1 };
+        let w = Worker::new(Arc::new(c), repeat, Arc::new(|_| ()), actions, hover);
+        let mut w = w.borrow_mut();
+        let seen = || {
+            let all = looks.try_iter().filter_map(|m| match m {
+                hover::Message::Pointer { at, focus } => Some((at.x, focus.is_some())),
+                _ => None,
+            });
+            all.collect::<Vec<_>>()
+        };
+        let to = |w: &mut Worker, t: Ns, x: f64| {
+            w.pointer = Point { x, y: 0.0 };
+            w.pointer_moved(t, None);
+        };
+        for ms in 0..20 {
+            to(&mut w, SEC + ms * MS, ms as f64);
+        }
+        assert_eq!(seen(), [(0.0, true)]);
+        w.look_after_moving();
+        assert_eq!(seen(), [(19.0, true)], "where it stopped");
+        w.look_after_moving();
+        assert_eq!(seen(), [], "nothing has moved since");
     }
 
     #[test]

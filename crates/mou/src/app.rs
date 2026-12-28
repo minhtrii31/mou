@@ -101,6 +101,8 @@ pub struct App {
     taps_failed: Cell<bool>,
     /// How fast macOS repeats keys, as the event thread knows it.
     repeat: Cell<(Ns, Ns)>,
+    /// The choice that the texts follow now.
+    language: Cell<Language>,
 
     devices: RefCell<Devices>,
     input: InputSession,
@@ -116,6 +118,8 @@ pub struct App {
     other_app: RefCell<Option<String>>,
 
     hotkeys: Option<HotKeys>,
+    /// The shortcuts that macOS knows now.
+    shortcuts: RefCell<Vec<(u32, Combo)>>,
     pub failed_shortcuts: RefCell<Vec<Combo>>,
     pub interface: Interface,
     pub traces: RefCell<VecDeque<Trace>>,
@@ -274,6 +278,7 @@ fn start() {
         paused: Cell::new(crashed.then_some(Status::PausedAfterCrashes)),
         taps_failed: Cell::new(false),
         repeat: Cell::new(repeat),
+        language: Cell::new(store.config().general.language),
         devices: RefCell::new(Devices::scan()),
         input: InputSession::default(),
         hardware: RefCell::default(),
@@ -286,6 +291,7 @@ fn start() {
         slow: Cell::new(None),
         other_app: RefCell::default(),
         hotkeys: HotKeys::new(mtm, |id| act(|a| a.shortcut(id))),
+        shortcuts: RefCell::default(),
         failed_shortcuts: RefCell::default(),
         interface: Interface::default(),
         traces: RefCell::default(),
@@ -299,7 +305,7 @@ fn start() {
             devices: later(App::rescan),
             permission: later(App::update_status),
             stable: later(|a| a.state.borrow_mut().stable()),
-            battery: later(App::read_batteries),
+            battery: later(App::read_batteries).with_leeway(BATTERY_INTERVAL / 10),
             others: later(App::look_for_other_apps),
         },
         _watcher: Watcher::new(|| {
@@ -354,7 +360,7 @@ fn translate(l: Language) {
         Language::System => ui::system_language(),
     });
     text::set_macos(ui::macos_language());
-    ui::set_main_menu(menu::main_menu());
+    ui::set_main_menu(menu::main_menu);
 }
 
 fn fail(why: &str) {
@@ -381,8 +387,13 @@ fn watch_config(paths: &Paths) {
 impl App {
     /// Uses the language of the settings, if it has changed.
     pub fn set_language(&self) {
+        let language = self.config().general.language;
+        // Nearly every change of the settings is about something else.
+        if self.language.replace(language) == language {
+            return;
+        }
         let old = text::lang();
-        translate(self.config().general.language);
+        translate(language);
         if text::lang() != old {
             self.interface.retranslate(self);
         }
@@ -757,6 +768,8 @@ impl App {
         let map = KeyMap::current(self.mtm);
         self.events.send(Message::Keys(map.clone()));
         let _ = self.actions.send(Request::Keys(map));
+        // The same keys have other codes now.
+        self.shortcuts.take();
         self.set_shortcuts();
     }
 
@@ -766,9 +779,14 @@ impl App {
         keys.extend(
             c.profiles.iter().enumerate().filter_map(|(i, p)| Some((i as u32 + 1, p.shortcut.clone()?))),
         );
+        // One that failed may be free by now.
+        if *self.shortcuts.borrow() == keys && self.failed_shortcuts.borrow().is_empty() {
+            return;
+        }
         if let Some(h) = &self.hotkeys {
             let failed = h.set(&keys, &KeyMap::current(self.mtm));
             self.failed_shortcuts.replace(failed);
+            self.shortcuts.replace(keys);
         }
     }
 
@@ -925,8 +943,12 @@ impl App {
         watchers.clear();
         let mut inputs = mouse::Inputs::default();
         if active {
-            for (id, info) in self.devices.borrow().list().filter(|(_, i)| i.kind == DeviceKind::Mouse) {
-                if let Some(watcher) = inputs.watch(id, info) {
+            let devices = self.devices.borrow();
+            let mice = || devices.list().filter(|(_, i)| i.kind == DeviceKind::Mouse);
+            // A single mouse is the sender of whatever has none. Only with several does it matter which one moved.
+            let several = mice().nth(1).is_some();
+            for (id, info) in mice() {
+                if let Some(watcher) = inputs.watch(id, info, several) {
                     watchers.push(watcher);
                 }
             }

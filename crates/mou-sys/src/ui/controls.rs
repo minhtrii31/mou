@@ -236,7 +236,7 @@ impl Symbol {
         }
         let first = self.1.replace(name.into()).is_empty();
         let Some(i) = symbol_image(name, self.2) else { return };
-        if !first && super::animation_allowed() && self.0.window().is_some_and(|w| w.isVisible()) {
+        if !first && super::changes_move() && self.0.window().is_some_and(|w| w.isVisible()) {
             crate::symbols::replace(&self.0, &i);
         } else {
             self.0.setImage(Some(&i));

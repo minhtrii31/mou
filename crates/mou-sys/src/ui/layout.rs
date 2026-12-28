@@ -3,8 +3,9 @@
 use super::{Ink, Label, Style, Symbol, View, mark, mtm};
 use objc2::rc::Retained;
 use objc2_app_kit::{
-    NSBox, NSBoxType, NSColor, NSLayoutAttribute, NSLayoutConstraintOrientation, NSScrollView, NSStackView,
-    NSStackViewDistribution, NSTextField, NSTitlePosition, NSUserInterfaceLayoutOrientation, NSView,
+    NSBox, NSBoxType, NSColor, NSLayoutAttribute, NSLayoutConstraint, NSLayoutConstraintOrientation,
+    NSScrollView, NSStackView, NSStackViewDistribution, NSTextField, NSTitlePosition,
+    NSUserInterfaceLayoutOrientation, NSView,
 };
 use objc2_foundation::{NSArray, NSEdgeInsets, NSSize};
 
@@ -75,6 +76,9 @@ impl Default for Holder {
 
 impl Holder {
     pub fn set(&self, v: &View) {
+        if self.0.subviews().iter().any(|old| old == v.0) {
+            return;
+        }
         for old in &self.0.subviews() {
             old.removeFromSuperview();
         }
@@ -293,6 +297,17 @@ pub fn section_with(title: &str, note: &str, tools: Vec<View>, content: View) ->
 
 /// Fixes a view to the edges of another one. Without `fill`, it may be narrower.
 pub(super) fn pin(outer: &NSView, inner: &NSView, e: NSEdgeInsets, fill: bool) {
+    let [top, left, bottom, right] = edges(outer, inner, e, fill);
+    [top, left, bottom, right].iter().for_each(|c| c.setActive(true));
+}
+
+/// The same, but the rules for the top, left, bottom, and right are not active yet.
+pub(super) fn edges(
+    outer: &NSView,
+    inner: &NSView,
+    e: NSEdgeInsets,
+    fill: bool,
+) -> [Retained<NSLayoutConstraint>; 4] {
     inner.setTranslatesAutoresizingMaskIntoConstraints(false);
     outer.addSubview(inner);
     let right = outer.trailingAnchor();
@@ -301,14 +316,12 @@ pub(super) fn pin(outer: &NSView, inner: &NSView, e: NSEdgeInsets, fill: bool) {
     } else {
         right.constraintGreaterThanOrEqualToAnchor_constant(&inner.trailingAnchor(), e.right)
     };
-    for c in [
+    [
         inner.topAnchor().constraintEqualToAnchor_constant(&outer.topAnchor(), e.top),
         inner.leadingAnchor().constraintEqualToAnchor_constant(&outer.leadingAnchor(), e.left),
         outer.bottomAnchor().constraintEqualToAnchor_constant(&inner.bottomAnchor(), e.bottom),
         right,
-    ] {
-        c.setActive(true);
-    }
+    ]
 }
 
 /// Wider content is hard to read.

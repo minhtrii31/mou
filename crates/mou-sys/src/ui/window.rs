@@ -1,6 +1,7 @@
 //! Windows, and the mark that shows where auto scroll started.
 
 use super::layout::pin;
+use super::menu::need_main_menu;
 use super::{View, attach, mtm, ns};
 use crate::guard::guard;
 use mou_core::types::Point;
@@ -218,6 +219,9 @@ thread_local! {
 fn count_open(by: isize) {
     let n = OPEN.get().saturating_add_signed(by);
     OPEN.set(n);
+    if n > 0 {
+        need_main_menu();
+    }
     let policy =
         if n > 0 { NSApplicationActivationPolicy::Regular } else { NSApplicationActivationPolicy::Accessory };
     NSApplication::sharedApplication(mtm()).setActivationPolicy(policy);

@@ -1,6 +1,7 @@
 //! Questions, file dialogs, and the clipboard.
 
 use super::layout::{Align, column, padded, row, sections, spacer};
+use super::menu::need_main_menu;
 use super::{Button, Checkbox, Label, Style, View, Window, app_icon, mtm, ns};
 #[cfg(any(debug_assertions, feature = "update-test"))]
 use objc2::Message;
@@ -84,6 +85,7 @@ impl Offer<'_> {
 
 /// Shows a window as a sheet of the one in front, or alone and above the others if there is none.
 fn run_window(w: &NSWindow) -> isize {
+    need_main_menu();
     let app = NSApplication::sharedApplication(mtm());
     app.activate();
     let parent = front(&app);
@@ -132,6 +134,7 @@ impl Answer {
             v.0.setFrame(NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h)));
             a.setAccessoryView(Some(&v.0));
         }
+        need_main_menu();
         NSApplication::sharedApplication(mtm()).activate();
         #[cfg(feature = "update-test")]
         let _timer = {
@@ -259,6 +262,7 @@ fn choose(message: &str, start: Option<&std::path::Path>, folders: bool) -> Opti
     if let Some(s) = start {
         p.setDirectoryURL(Some(&objc2_foundation::NSURL::fileURLWithPath(&ns(&s.to_string_lossy()))));
     }
+    need_main_menu();
     NSApplication::sharedApplication(mtm()).activate();
     if p.runModal() != NSModalResponseOK {
         return None;
@@ -271,6 +275,7 @@ pub fn choose_save(message: &str, name: &str) -> Option<PathBuf> {
     let p = NSSavePanel::savePanel(mtm());
     p.setMessage(Some(&ns(message)));
     p.setNameFieldStringValue(&ns(name));
+    need_main_menu();
     NSApplication::sharedApplication(mtm()).activate();
     if p.runModal() != NSModalResponseOK {
         return None;

@@ -13,6 +13,8 @@ use objc2_app_kit::{
     NSMenuItemBadge, NSPopUpButton,
 };
 use objc2_foundation::{NSArray, NSObject, NSObjectProtocol, NSPoint};
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 /// One entry of a menu.
 pub enum Item {
@@ -351,8 +353,40 @@ pub enum Menu {
     Windows(Vec<Item>),
 }
 
-/// Replaces the main menu, at the start and when the language changes.
-pub fn set_main_menu(menus: Vec<(&str, Menu)>) {
+type Menus = Rc<dyn Fn() -> Vec<(&'static str, Menu)>>;
+
+thread_local! {
+    /// The main menu that nothing has needed so far.
+    static WAITING: RefCell<Option<Menus>> = const { RefCell::new(None) };
+    static INSTALLED: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Sets the main menu, at the start and when the language changes. It only appears together with a window, and makes macOS
+/// load much that mou does not need in the background, so it waits for the first one.
+pub fn set_main_menu(menus: impl Fn() -> Vec<(&'static str, Menu)> + 'static) {
+    WAITING.set(Some(Rc::new(menus)));
+    if INSTALLED.get() {
+        need_main_menu();
+    }
+}
+
+/// Before anything opens that can have the keyboard.
+pub(super) fn need_main_menu() {
+    if let Some(menus) = WAITING.take() {
+        INSTALLED.set(true);
+        install(menus());
+    }
+}
+
+/// The titles in the menu bar of macOS.
+#[cfg(debug_assertions)]
+pub fn main_menu_titles() -> Vec<String> {
+    let bar = NSApplication::sharedApplication(mtm()).mainMenu();
+    let menus = bar.iter().flat_map(|b| b.itemArray().to_vec()).filter_map(|i| i.submenu());
+    menus.map(|m| m.title().to_string()).collect()
+}
+
+fn install(menus: Vec<(&str, Menu)>) {
     let bar = NSMenu::new(mtm());
     let app = NSApplication::sharedApplication(mtm());
     for (title, content) in menus {

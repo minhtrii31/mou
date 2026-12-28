@@ -163,6 +163,14 @@ impl Timer {
         Self { timer, at: std::cell::Cell::new(None), _callback: callback }
     }
 
+    /// macOS may call this much later, together with something else, so that it wakes up less often.
+    #[must_use]
+    pub fn with_leeway(self, leeway: Ns) -> Self {
+        // SAFETY: the timer is valid, and the time is not negative.
+        unsafe { self.timer.set_tolerance(leeway as f64 / 1e9) };
+        self
+    }
+
     /// Fires at `at`, or never.
     pub fn set(&self, at: Option<Ns>) {
         if self.at.replace(at) == at && at.is_none() {

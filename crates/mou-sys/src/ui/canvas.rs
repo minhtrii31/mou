@@ -376,6 +376,21 @@ define_class!(
             }
         }
 
+        #[unsafe(method(viewDidHide))]
+        fn hid(&self) {
+            // SAFETY: passes the call on with the signature of NSView's method.
+            let () = unsafe { msg_send![super(self), viewDidHide] };
+            self.stop();
+        }
+
+        #[unsafe(method(viewDidUnhide))]
+        fn unhid(&self) {
+            // SAFETY: passes the call on with the signature of NSView's method.
+            let () = unsafe { msg_send![super(self), viewDidUnhide] };
+            // A movement may have been cut off.
+            self.setNeedsDisplay(true);
+        }
+
         #[unsafe(method_id(hitTest:))]
         fn hit(&self, at: NSPoint) -> Option<Retained<NSView>> {
             // The pointer goes through to the picture below.

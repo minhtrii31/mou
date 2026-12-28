@@ -68,6 +68,20 @@ impl Interface {
         }
         let refresh = || (0..100).for_each(|_| runloop::tidily(|| app.refresh()));
         part("100 updates of a page", SEC, &refresh, &mut |_| ());
+        let slide = || {
+            runloop::tidily(|| self.show_window(app, Some("pointer")));
+            for i in 0..100 {
+                runloop::tidily(|| {
+                    app.edit(|c| {
+                        if let Some(r) = c.rules.first_mut() {
+                            r.pointer.slow_factor = Some(0.2 + f64::from(i) / 200.0);
+                        }
+                    });
+                });
+                run(2 * MS, |_| ());
+            }
+        };
+        part("100 steps of a slider", SEC, &slide, &mut |_| ());
 
         part(
             "the path of a notch, repeated",

@@ -2,12 +2,12 @@
 
 use super::{Interface, mapping, setup, window};
 use crate::app::App;
-use mou_core::config::Smoothing;
+use mou_core::config::{Language, Smoothing};
 use mou_core::text::{self, Lang};
 use mou_core::types::MS;
 use mou_sys::runloop::Timer;
 use mou_sys::time;
-use mou_sys::ui::Window;
+use mou_sys::ui::{self, Window};
 use std::cell::RefCell;
 use std::path::Path;
 use std::rc::Rc;
@@ -336,6 +336,32 @@ impl Interface {
         app.edit(|c| *c = mou_core::config::Config::starter());
         self.show_main(app);
         say("  and they do not come back", main() && !setup());
+
+        // The main menu comes with the first window and follows the language.
+        let titles = |l: Language| {
+            app.edit(|c| c.general.language = l);
+            app.set_language();
+            ui::main_menu_titles()
+        };
+        let before = app.config().general.language;
+        let (vi, en) = (titles(Language::Vietnamese), titles(Language::English));
+        titles(before);
+        say("the main menu follows the language", en.len() > 3 && en.len() == vi.len() && en != vi);
+
+        // A hidden page keeps its size, whatever happens to the window.
+        if let Some(m) = kept(&self.main) {
+            let fits = |page: &str| {
+                self.show_window(app, Some(page));
+                m.fills_window()
+            };
+            say("a page fills the window", fits("rules") && fits("devices"));
+            for (name, size) in
+                [("  also a larger one", (1100.0, 800.0)), ("  and a smaller one", (780.0, 500.0))]
+            {
+                m.window().resize(size.0, size.1);
+                say(name, m.fills_window() && fits("rules") && fits("devices"));
+            }
+        }
 
         // Closed windows are let go. That must not be noticed when they open again.
         self.show_window(app, Some("devices"));
