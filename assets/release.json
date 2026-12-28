@@ -1,5 +1,5 @@
 {
-  "version": "1.3.0",
-  "en": "You can hide mou’s icon in the menu bar.\nFrom the next update on, this notice is compact.\nBetter help on GitHub, also in Vietnamese.",
-  "vi": "Có thể ẩn biểu tượng mou trên thanh menu.\nTừ lần sau, thông báo cập nhật này sẽ gọn hơn.\nHướng dẫn trên GitHub rõ hơn, có cả tiếng Việt."
+  "version": "1.4.0",
+  "en": "mou in the menu bar opens a panel of Liquid Glass, like Wi-Fi and sound.\nThe switch, the settings for the app in front, and profiles are all in it.",
+  "vi": "Bấm mou trên thanh menu sẽ mở bảng Liquid Glass như Wi-Fi và âm thanh.\nCông tắc, cài đặt cho ứng dụng đang mở và hồ sơ đều nằm trong đó."
 }

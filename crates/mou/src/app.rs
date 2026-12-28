@@ -287,7 +287,7 @@ fn start() {
         other_app: RefCell::default(),
         hotkeys: HotKeys::new(mtm, |id| act(|a| a.shortcut(id))),
         failed_shortcuts: RefCell::default(),
-        interface: Interface::new(menu::build),
+        interface: Interface::default(),
         traces: RefCell::default(),
         problems: RefCell::new(problem.into_iter().collect()),
         #[cfg(debug_assertions)]

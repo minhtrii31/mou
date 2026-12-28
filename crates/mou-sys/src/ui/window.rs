@@ -662,7 +662,7 @@ pub(super) fn picture_of_menu(menu: &objc2_app_kit::NSMenu, file: &std::path::Pa
 }
 
 /// Gives a new window time to appear and to finish its movements.
-fn settle() {
+pub(super) fn settle() {
     use objc2_foundation::{NSDate, NSRunLoop};
     NSRunLoop::currentRunLoop().runUntilDate(&NSDate::dateWithTimeIntervalSinceNow(1.2));
 }

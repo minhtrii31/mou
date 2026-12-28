@@ -132,7 +132,14 @@ impl Interface {
                 }
             }
             if want("menu") {
-                self.menu.picture(&folder.join(format!("menu-{look}.png")), dark);
+                self.menu.picture(&folder.join(format!("menu-{look}.png")), dark, None);
+                let file = folder.join(format!("menu-open-{look}.png"));
+                self.menu.picture(&file, dark, Some(text::t("Profile")));
+            }
+            // Glass shows only on the screen. This leaves the panel open below its icon for a picture of the display.
+            if wanted == "hold" {
+                self.menu.hold(dark);
+                continue;
             }
             if want("offer") {
                 let notes: serde_json::Value =
@@ -256,6 +263,29 @@ impl Interface {
         self.edit_mapping(app, &mapping::Edit::Existing(last));
         let e = self.editor.borrow().clone();
         say("  remove it", e.is_some_and(|e| e.window().click("Remove")) && maps() == last);
+
+        // The panel in the menu bar, through the session that macOS has for it.
+        w.close();
+        let menu = &self.menu;
+        menu.click_icon();
+        say("the icon opens its panel", menu.is_open());
+        let first = menu.press(125);
+        say("  the keyboard chooses a row", first.is_some());
+        say("  and goes around", menu.press(126) == Some(text::t("Quit mou").into()));
+        menu.press(53);
+        say("  Escape closes it", menu.is_closed());
+        menu.click_icon();
+        let open = menu.is_open();
+        self.show_window(app, None);
+        say("  and another window", open && menu.is_closed());
+        w.close();
+        say("a row of it", menu.choose(&[text::t("Open mou")]).is_ok() && self.is_open());
+        app.edit(|c| c.set_off_in("com.apple.finder", "Finder", false));
+        let profile = app.config().profiles.first().map(|p| p.name.clone()).unwrap_or_default();
+        say("a profile", menu.choose(&[text::t("Profile"), &profile]).is_ok());
+        say("  it is chosen", app.state.borrow().content().profile.as_ref() == Some(&profile));
+        app.set_profile(None);
+        say("closed panels are let go", menu.left_after(10) <= 1);
 
         self.show_settings(app, Some("general"));
         let prefs = kept(&self.prefs);

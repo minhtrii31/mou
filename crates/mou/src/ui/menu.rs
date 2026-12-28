@@ -1,13 +1,12 @@
-//! The menu of the icon in the menu bar, and the main menu.
+//! What the icon in the menu bar opens, and the main menu.
 
 use super::{setup, window};
 use crate::app::{App, Status, act, with};
 use mou_core::text::t;
 use mou_core::tf;
 use mou_sys::ui::{Item, Menu, Standard};
-use std::rc::Rc;
 
-/// What the icon opens.
+/// The rows below the switch of the panel that the icon opens.
 pub fn build() -> Vec<Item> {
     with(items).unwrap_or_default()
 }
@@ -27,8 +26,13 @@ fn power(a: &App) -> Item {
     }
 }
 
+/// The switch at the top was used.
+pub fn switch(on: bool) {
+    act(move |a| window::switch(a, on));
+}
+
 /// What the switch at the top says. `None` where a switch cannot help.
-fn state() -> (String, Option<bool>) {
+pub fn state() -> (String, Option<bool>) {
     with(|a| {
         let s = a.status();
         let on = match s {
@@ -42,8 +46,7 @@ fn state() -> (String, Option<bool>) {
 }
 
 fn items(a: &App) -> Vec<Item> {
-    let mut out =
-        vec![Item::Head { state: Rc::new(state), run: Rc::new(|on| act(move |a| window::switch(a, on))) }];
+    let mut out = Vec::new();
     if state().1.is_none() {
         out.push(power(a).symbol("arrow.right.circle"));
     }

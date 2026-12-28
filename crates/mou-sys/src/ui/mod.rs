@@ -9,6 +9,7 @@ mod controls;
 mod dialog;
 mod layout;
 mod menu;
+mod panel;
 mod shell;
 mod table;
 mod tabs;
@@ -30,7 +31,8 @@ pub use layout::{
     Align, Holder, card, centered, column, empty, equal_row, group, line, line_from, live_line, padded, row,
     scroller, section, section_with, sections, spacer, warning, wide,
 };
-pub use menu::{Item, Menu, MenuButton, Standard, StatusMenu, open_menu, set_main_menu};
+pub use menu::{Item, Menu, MenuButton, Standard, open_menu, set_main_menu};
+pub use panel::StatusMenu;
 pub use shell::{Shell, Tool, ToolKind};
 pub use table::{List, Row, Sign};
 pub use tabs::Tabs;

@@ -136,6 +136,8 @@ pub fn group(rows: Vec<View>) -> View {
     sections(0.0, lines)
 }
 
+pub(super) const NONE: NSEdgeInsets = NSEdgeInsets { top: 0.0, left: 0.0, bottom: 0.0, right: 0.0 };
+
 /// Corners and side margins of cards. A control in a corner keeps the same center.
 const RADIUS: f64 = 14.0;
 const INSET: f64 = 14.0;

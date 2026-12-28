@@ -24,7 +24,7 @@ use mou_core::trigger::Trigger;
 use mou_core::types::{Point, SEC};
 use mou_sys::runloop::{self, Timer};
 use mou_sys::time;
-use mou_sys::ui::{Item, Mark, Place, StatusMenu};
+use mou_sys::ui::{Mark, Place, StatusMenu};
 pub use prefs::offer_update;
 pub use setup::{AGAIN, bundle};
 use std::cell::{Cell, RefCell};
@@ -45,10 +45,10 @@ pub struct Interface {
     selected: Cell<usize>,
 }
 
-impl Interface {
-    pub fn new(build: impl Fn() -> Vec<Item> + 'static) -> Self {
+impl Default for Interface {
+    fn default() -> Self {
         Self {
-            menu: StatusMenu::new(build),
+            menu: StatusMenu::new(menu::state, menu::switch, menu::build),
             mark: RefCell::new(None),
             main: RefCell::new(None),
             prefs: RefCell::new(None),
@@ -61,7 +61,9 @@ impl Interface {
             selected: Cell::new(0),
         }
     }
+}
 
+impl Interface {
     pub fn selected(&self) -> usize {
         self.selected.get()
     }

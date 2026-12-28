@@ -567,6 +567,12 @@ impl Canvas {
         }
     }
 
+    /// VoiceOver says that this is a button and not a picture.
+    pub(super) fn act_as_button(&self) {
+        // SAFETY: reads a constant of the framework.
+        self.0.setAccessibilityRole(Some(unsafe { objc2_app_kit::NSAccessibilityButtonRole }));
+    }
+
     pub(super) fn say_state(&self, on: bool) {
         // SAFETY: a switch has a number as its value.
         unsafe { self.0.setAccessibilityValue(Some(&objc2_foundation::NSNumber::new_bool(on))) };

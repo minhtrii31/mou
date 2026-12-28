@@ -123,7 +123,7 @@ define_class!(
 );
 
 #[derive(Clone)]
-pub struct Label(Retained<NSTextField>);
+pub struct Label(pub(super) Retained<NSTextField>);
 
 impl Label {
     pub fn new(text: &str, style: Style) -> Self {
