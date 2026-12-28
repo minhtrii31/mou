@@ -7,6 +7,7 @@ use crate::private::private_fn;
 use mou_core::types::Point;
 use objc2_core_foundation::{CFArray, CFDictionary, CFRetained, CFString, CFType, CGPoint};
 use objc2_core_graphics::{CGWindowListCopyWindowInfo, CGWindowListOption};
+use std::cell::Cell;
 use std::time::Duration;
 
 type Psn = [u32; 2];
@@ -34,12 +35,26 @@ pub fn at(p: Point) -> Option<Window> {
     let mut local = CGPoint { x: 0.0, y: 0.0 };
     let (mut id, mut owner, mut pid) = (0_u32, 0_i32, 0_i32);
     // SAFETY: all pointers are valid out parameters.
-    let ok = unsafe {
+    let found = unsafe {
         find(connection(), 0, 1, 0, &raw mut point, &raw mut local, &raw mut id, &raw mut owner) == 0
-            && id != 0
-            && pid_of(owner, &raw mut pid) == 0
     };
-    (ok && pid > 0).then_some(Window { id, pid })
+    if !found || id == 0 {
+        return None;
+    }
+    // The pointer mostly stays above the same window, and a window never changes its process.
+    if let Some((w, _)) = LAST.get().filter(|(w, o)| (w.id, *o) == (id, owner)) {
+        return Some(w);
+    }
+    // SAFETY: the pointer is a valid out parameter.
+    let known = unsafe { pid_of(owner, &raw mut pid) == 0 };
+    let w = (known && pid > 0).then_some(Window { id, pid })?;
+    LAST.set(Some((w, owner)));
+    Some(w)
+}
+
+thread_local! {
+    /// The last window that was found, with its connection to the window server.
+    static LAST: Cell<Option<(Window, i32)>> = const { Cell::new(None) };
 }
 
 /// Size of the record that `SLPSPostEventRecordTo` expects.

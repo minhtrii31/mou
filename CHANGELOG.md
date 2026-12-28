@@ -7,7 +7,7 @@ What changed for people who use mou. The versions follow [Semantic Versioning](h
 ### Changed
 
 - Pages of the main window open faster after the first time, and sliders need less work while they are dragged.
-- mou starts with less memory in the background, wakes up less often while the pointer moves, and the app is smaller.
+- mou starts with less memory in the background, has less to do while a single mouse moves, and the app is smaller.
 
 ## [1.4.1] - 2026-12-28
 
