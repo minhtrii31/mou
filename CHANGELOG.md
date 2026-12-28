@@ -2,7 +2,7 @@
 
 What changed for people who use mou. The versions follow [Semantic Versioning](https://semver.org).
 
-## [Unreleased]
+## [1.4.2] - 2026-12-28
 
 ### Changed
 
@@ -71,6 +71,7 @@ People with 1.0.0 have to install this version by hand once.
 
 First release: scrolling, pointer, and buttons for each device, app, and display.
 
+[1.4.2]: https://github.com/minhtrii31/mou/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/minhtrii31/mou/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/minhtrii31/mou/compare/v1.3.0...v1.4.0
 [1.3.0]: https://github.com/minhtrii31/mou/compare/v1.2.0...v1.3.0

@@ -1,5 +1,5 @@
 {
-  "version": "1.4.1",
-  "en": "The panel in the menu bar stays open after a click. In 1.4.0, it could close again at once.\nThe settings open in front, no longer behind the main window or another app.",
-  "vi": "Bảng trên thanh menu mở ra và ở yên sau khi bấm. Ở bản 1.4.0, bảng có thể tự đóng ngay.\nCài đặt mở ra ở trên cùng, không còn bị cửa sổ chính hay app khác che."
+  "version": "1.4.2",
+  "en": "Pages of the window open faster after the first time, and sliders need less work while you drag them.\nmou uses less memory in the background, and the app is smaller.",
+  "vi": "Các trang trong cửa sổ mở nhanh hơn từ lần thứ hai, và kéo thanh trượt nhẹ máy hơn.\nmou dùng ít bộ nhớ hơn khi chạy nền, và ứng dụng nhỏ hơn."
 }

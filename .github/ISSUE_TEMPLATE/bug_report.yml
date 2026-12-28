@@ -28,7 +28,7 @@ body:
     attributes:
       label: Version of mou
       description: In Settings > Updates
-      placeholder: 1.4.1
+      placeholder: 1.4.2
     validations:
       required: true
   - type: input
