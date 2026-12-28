@@ -1,6 +1,6 @@
 //! The clock all of mou uses: nanoseconds since the Mac started, not counting sleep.
 
-use mou_core::types::Ns;
+use mou_core::types::{MS, Ns};
 
 const CLOCK_UPTIME_RAW: u32 = 8;
 
@@ -9,11 +9,33 @@ pub fn now() -> Ns {
     unsafe { crate::ffi::clock_gettime_nsec_np(CLOCK_UPTIME_RAW) }
 }
 
-/// Runs the current thread before others, as for everything the user feels directly.
-pub fn make_thread_interactive() {
-    // SAFETY: changes only the calling thread, with a documented class and a valid relative priority.
+/// Runs the current thread before others, as for everything the user feels directly. Returns whether macOS also
+/// promised to run it in time while other programs use all processors. It must only do short work.
+pub fn make_thread_interactive() -> bool {
+    /// How long the thread works at a time, and when that has to be done.
+    const WORK: Ns = MS;
+    const DEADLINE: Ns = 2 * MS;
+    let mut base = crate::ffi::Timebase::default();
+    // SAFETY: writes two numbers.
+    unsafe { crate::ffi::mach_timebase_info(&raw mut base) };
+    let units = |t: Ns| (t * u64::from(base.denom) / u64::from(base.numer.max(1))) as u32;
+    // Events do not come at regular times, so there is no period.
+    let mut policy = libc::thread_time_constraint_policy {
+        period: 0,
+        computation: units(WORK),
+        constraint: units(DEADLINE),
+        preemptible: 1,
+    };
+    // SAFETY: changes only the calling thread, with a documented class and a valid relative priority, and with a
+    // policy that has the type and size that belong to its number. The class stays if macOS refuses the policy.
     unsafe {
         libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_USER_INTERACTIVE, 0);
+        libc::thread_policy_set(
+            libc::pthread_mach_thread_np(libc::pthread_self()),
+            libc::THREAD_TIME_CONSTRAINT_POLICY as libc::thread_policy_flavor_t,
+            (&raw mut policy).cast(),
+            libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+        ) == 0
     }
 }
 
@@ -64,4 +86,12 @@ pub fn friendly(stamp: &str, format: &str) -> Option<String> {
         part(Style::MediumStyle, Style::NoStyle),
         part(Style::NoStyle, Style::MediumStyle)
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn macos_accepts_the_deadline() {
+        assert!(std::thread::spawn(super::make_thread_interactive).join().unwrap());
+    }
 }

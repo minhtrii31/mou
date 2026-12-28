@@ -22,7 +22,7 @@ use mou_sys::keymap::KeyMap;
 use mou_sys::post::{self, Poster};
 use mou_sys::runloop::{self, Source, Timer, Waker};
 use mou_sys::tap::{Tap, TapKind};
-use mou_sys::{guard, time};
+use mou_sys::{guard, permission, time};
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::{Rc, Weak};
@@ -797,7 +797,7 @@ impl Worker {
 
     fn health(&mut self) {
         let Some(t) = &self.taps else { return };
-        if t.buttons.check() && t.motion.check() && t.keys.check() {
+        if permission::may_have_taps() && t.buttons.check() && t.motion.check() && t.keys.check() {
             return self.schedule_health();
         }
         self.set_active(false);

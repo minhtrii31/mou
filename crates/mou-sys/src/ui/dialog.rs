@@ -6,8 +6,10 @@ use super::{Button, Checkbox, Label, Style, View, Window, app_icon, mtm, ns};
 #[cfg(any(debug_assertions, feature = "update-test"))]
 use objc2::Message;
 use objc2::rc::Retained;
+#[cfg(any(debug_assertions, feature = "update-test"))]
+use objc2_app_kit::NSButton;
 use objc2_app_kit::{
-    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSButton, NSModalPanelWindowLevel,
+    NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSApplication, NSModalPanelWindowLevel,
     NSModalResponseOK, NSOpenPanel, NSPasteboard, NSPasteboardTypeString, NSSavePanel, NSWindow,
     NSWindowStyleMask,
 };

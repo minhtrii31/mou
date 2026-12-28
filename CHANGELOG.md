@@ -8,6 +8,7 @@ What changed for people who use mou. The versions follow [Semantic Versioning](h
 
 - Pages of the main window open faster after the first time, and sliders need less work while they are dragged.
 - mou starts with less memory in the background, has less to do while a single mouse moves, and the app is smaller.
+- Mouse events and smooth scrolling get their turn in time, also while other apps keep the Mac busy.
 
 ## [1.4.1] - 2026-12-28
 

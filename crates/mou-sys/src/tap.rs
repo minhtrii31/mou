@@ -169,14 +169,14 @@ impl Tap {
         self.shared.wanted.get()
     }
 
-    /// Turns the tap on again if macOS switched it off without a notice. Returns false if it has to go,
-    /// for example because the permission was taken away.
+    /// Turns the tap on again if macOS switched it off without a notice. Returns false if it has to go. Whether
+    /// mou still has the permission is up to the caller, because one answer is enough for all taps.
     pub fn check(&self) -> bool {
-        if !permission::may_have_taps() {
-            return false;
-        }
         if !self.shared.wanted.get() || CGEvent::tap_is_enabled(&self.port) {
             return true;
+        }
+        if !permission::may_have_taps() {
+            return false;
         }
         CGEvent::tap_enable(&self.port, true);
         CGEvent::tap_is_enabled(&self.port)
