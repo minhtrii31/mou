@@ -20,7 +20,9 @@ export RUSTUP_HOME="$MOU_ROOT/.tools/rustup"
 export CARGO_HOME="$MOU_ROOT/.tools/cargo"
 export CARGO_TARGET_DIR="$MOU_ROOT/.build/target"
 export TMPDIR="$MOU_ROOT/.build/tmp/"
-mkdir -p "$TMPDIR"
+# Clang and Swift would otherwise keep compiled modules in the user's cache folder.
+export CLANG_MODULE_CACHE_PATH="$MOU_ROOT/.build/clang-modules"
+mkdir -p "$TMPDIR" "$CLANG_MODULE_CACHE_PATH"
 case ":$PATH:" in
   *":$CARGO_HOME/bin:"*) ;;
   *) export PATH="$CARGO_HOME/bin:$PATH" ;;
