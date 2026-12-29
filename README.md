@@ -109,7 +109,8 @@ The same keys continue.
 
 ## Contributing
 
-Bug reports and ideas are welcome in [Issues](https://github.com/minhtrii31/mou/issues). Please read [CONTRIBUTING.md](CONTRIBUTING.md) before you
+Bug reports and ideas are welcome in [Issues](https://github.com/minhtrii31/mou/issues). **Settings > Updates > Report a Problem…** fills in
+the form for you and shows you the text first. Please read [CONTRIBUTING.md](CONTRIBUTING.md) before you
 send code, and [SECURITY.md](SECURITY.md) if you found a security problem.
 
 mou is written in Rust with native AppKit. To build it, you need the Command Line Tools of Xcode; the script gets the rest:

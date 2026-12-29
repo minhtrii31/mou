@@ -1,5 +1,5 @@
 {
-  "version": "1.4.2",
-  "en": "Pages of the window open faster after the first time, and sliders need less work while you drag them.\nmou uses less memory in the background, and the app is smaller.",
-  "vi": "Các trang trong cửa sổ mở nhanh hơn từ lần thứ hai, và kéo thanh trượt nhẹ máy hơn.\nmou dùng ít bộ nhớ hơn khi chạy nền, và ứng dụng nhỏ hơn."
+  "version": "1.5.0",
+  "en": "mou needs much less of the processor while the pointer moves.\nReport a problem from Settings > Updates, with everything filled in.",
+  "vi": "mou nhẹ máy hơn nhiều khi bạn di chuột.\nBáo lỗi ngay trong Cài đặt > Cập nhật, mọi thông tin được điền sẵn."
 }

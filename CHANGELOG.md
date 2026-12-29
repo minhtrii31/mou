@@ -2,6 +2,22 @@
 
 What changed for people who use mou. The versions follow [Semantic Versioning](https://semver.org).
 
+## [1.5.0] - 2026-12-29
+
+### Added
+
+- *Report a Problem…* in Settings > Updates opens the form on GitHub with the versions, your mouse, and the last lines of the log
+  filled in. You see the text first, and nothing is sent until you send the form.
+
+### Changed
+
+- mou needs much less of the processor while the pointer moves, also with several mice that share the same rules.
+- The pointer settings are applied again after another user of the Mac was active.
+
+### Fixed
+
+- Tabs of the settings no longer open with an empty strip at the top.
+
 ## [1.4.2] - 2026-12-28
 
 ### Changed
@@ -72,6 +88,7 @@ People with 1.0.0 have to install this version by hand once.
 
 First release: scrolling, pointer, and buttons for each device, app, and display.
 
+[1.5.0]: https://github.com/minhtrii31/mou/compare/v1.4.2...v1.5.0
 [1.4.2]: https://github.com/minhtrii31/mou/compare/v1.4.1...v1.4.2
 [1.4.1]: https://github.com/minhtrii31/mou/compare/v1.4.0...v1.4.1
 [1.4.0]: https://github.com/minhtrii31/mou/compare/v1.3.0...v1.4.0

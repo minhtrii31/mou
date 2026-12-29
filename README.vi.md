@@ -112,7 +112,8 @@ Các tài liệu dưới đây viết bằng tiếng Anh.
 
 ## Góp ý và đóng góp
 
-Bạn cứ báo lỗi hoặc gợi ý trong [Issues](https://github.com/minhtrii31/mou/issues), bằng tiếng Việt cũng được. Trước khi gửi mã nguồn, hãy đọc
+Bạn cứ báo lỗi hoặc gợi ý trong [Issues](https://github.com/minhtrii31/mou/issues), bằng tiếng Việt cũng được. Nút **Cài đặt > Cập nhật >
+Báo lỗi…** điền sẵn biểu mẫu giúp bạn và cho bạn xem nội dung trước. Trước khi gửi mã nguồn, hãy đọc
 [CONTRIBUTING.md](CONTRIBUTING.md). Nếu tìm thấy lỗi bảo mật, hãy đọc [SECURITY.md](SECURITY.md).
 
 mou viết bằng Rust với AppKit thuần của macOS. Để build, bạn cần Command Line Tools của Xcode; phần còn lại đã có script lo:
