@@ -392,12 +392,8 @@ impl Engine {
 
     fn devices_or_rules_changed(&mut self) {
         // With several mice, even a plain movement can disambiguate the next button.
-        self.watch_mouse = self.devices.values().filter(|d| d.kind == DeviceKind::Mouse).nth(1).is_some()
-            && self.config.rules.iter().any(|r| {
-                r.enabled
-                    && !r.when.device.is_empty()
-                    && (r.buttons != Default::default() || r.pointer.move_to_scroll.is_some())
-            });
+        self.watch_mouse =
+            self.config.tells_apart(self.devices.values().filter(|d| d.kind == DeviceKind::Mouse));
         self.needed = self.devices.values().any(|d| d.kind == DeviceKind::Mouse)
             || self.config.rules.iter().any(|r| {
                 let of = &r.when.device;
@@ -470,7 +466,9 @@ impl Engine {
         if mice.next().is_none() {
             return Some(first);
         }
-        self.last_mouse.filter(|id| self.devices.get(id).is_some_and(eligible))
+        let last = self.last_mouse.filter(|id| self.devices.get(id).is_some_and(eligible));
+        // If the same rules apply to all mice, any of them will do.
+        last.or_else(|| (button.is_some() && !self.watch_mouse).then_some(first))
     }
 
     /// When [`Engine::on_timer`] has to run next.

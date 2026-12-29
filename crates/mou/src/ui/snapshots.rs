@@ -154,6 +154,13 @@ impl Interface {
                     }
                 }
             }
+            if want("report") {
+                self.show_settings(app, Some("updates"));
+                for file in ["report", "report-open"] {
+                    mou_sys::ui::picture_next(&format!("{file}-{look}.png"));
+                    super::report::open(app);
+                }
+            }
             if want("alert") {
                 self.show_window(app, Some("scrolling"));
                 mou_sys::ui::picture_next(&format!("alert-{look}.png"));

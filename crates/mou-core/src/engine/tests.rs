@@ -1676,7 +1676,8 @@ fn a_trackpad_drag_cannot_take_the_swapped_mouse_button() {
 
 #[test]
 fn a_mouse_move_can_identify_a_later_middle_button_without_watching_every_drag() {
-    let mut s = two_receivers(&map("middle", "press = \"mute\""));
+    let mut s = mouse_with_all_buttons(&map("middle", "press = \"mute\""));
+    s.device = None;
     assert!(s.e.needs_motion());
     s.device = Some(MOUSE);
     s.moves(1.0, 0.0, None);
@@ -1685,6 +1686,27 @@ fn a_mouse_move_can_identify_a_later_middle_button_without_watching_every_drag()
     s.device = None;
     s.click("middle");
     assert_eq!(s.take(), "mute");
+}
+
+#[test]
+fn mice_with_the_same_rules_need_no_telling_apart() {
+    let mute = map("middle", "press = \"mute\"");
+    let mut s = two_receivers(&mute);
+    assert!(!s.e.needs_motion());
+    s.click("middle");
+    assert_eq!(s.take(), "mute");
+    // A turned wheel has a sender. Without one, it may be somebody else's.
+    assert_eq!(s.wheel(1.0), Verdict::Pass);
+    for more in [
+        "[[rule]]\nwhen.device = { product = 3 }\nbuttons.back-forward = \"off\"",
+        "[[rule]]\nwhen.device = { product = 3 }\npointer.move-to-scroll = \"back\"",
+    ] {
+        assert!(two_receivers(&format!("{mute}\n{more}")).e.needs_motion(), "{more}");
+    }
+    let other = "[[rule]]\nwhen.device = { product = 3 }\nscroll.vertical.reverse = true";
+    assert!(!two_receivers(&format!("{mute}\n{other}")).e.needs_motion());
+    // Only the pointer of the mouse that asks for it gets slow.
+    assert!(two_receivers(&map("middle", "press = \"slow-pointer\"")).e.needs_motion());
 }
 
 #[test]

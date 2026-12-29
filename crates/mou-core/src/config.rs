@@ -6,7 +6,7 @@ mod parse;
 pub use edit::{render, update_text};
 pub use parse::{ConfigError, parse};
 
-use crate::action::{Action, Distance};
+use crate::action::{Action, Command, Distance};
 use crate::keys::Combo;
 use crate::text::t;
 use crate::tf;
@@ -1085,6 +1085,23 @@ impl Config {
 
     pub fn uses_apps(&self) -> bool {
         self.rules.iter().any(|r| r.enabled && !r.when.app.is_empty())
+    }
+
+    /// Whether it matters which of these mice an event comes from: a rule for buttons treats them differently, or
+    /// slows the pointer of just one.
+    pub fn tells_apart<'a>(&self, mice: impl Iterator<Item = &'a DeviceInfo> + Clone) -> bool {
+        if mice.clone().nth(1).is_none() {
+            return false;
+        }
+        let slows = |a: &Action| matches!(a, Action::Command(Command::SlowPointer));
+        self.rules.iter().any(|r| {
+            let of = &r.when.device;
+            r.enabled
+                && !of.is_empty()
+                && (r.buttons != Default::default() || r.pointer.move_to_scroll.is_some())
+                && (mice.clone().any(|d| of.matches(d)) != mice.clone().all(|d| of.matches(d))
+                    || r.buttons.map.iter().flat_map(|m| &m.0).any(|m| m.actions().any(slows)))
+        })
     }
 
     pub fn uses_displays(&self) -> bool {

@@ -1,8 +1,8 @@
 //! Questions, file dialogs, and the clipboard.
 
-use super::layout::{Align, column, padded, row, sections, spacer};
+use super::layout::{Align, card, column, line, padded, row, sections, spacer};
 use super::menu::need_main_menu;
-use super::{Button, Checkbox, Label, Style, View, Window, app_icon, mtm, ns};
+use super::{Button, Checkbox, Disclosure, Label, Style, TextArea, View, Window, app_icon, mtm, ns};
 #[cfg(any(debug_assertions, feature = "update-test"))]
 use objc2::Message;
 use objc2::rc::Retained;
@@ -81,6 +81,73 @@ impl Offer<'_> {
         );
         #[cfg(debug_assertions)]
         let _picture = picture(w.raw(), later.raw());
+        Answer::from_response(run_window(w.raw()), 3, 1)
+    }
+}
+
+/// Shows a few facts before something is done with them, and the rest of them only on request.
+pub struct Facts<'a> {
+    pub title: &'a str,
+    pub note: &'a str,
+    pub facts: &'a [(&'a str, &'a str)],
+    /// A long text and its name.
+    pub more: (&'a str, &'a str),
+    /// Yes, no, and something else. Escape means “no”.
+    pub buttons: [&'a str; 3],
+}
+
+const FACTS_WIDTH: f64 = 460.0;
+
+impl Facts<'_> {
+    /// Asks on the window that is in front, and waits.
+    pub fn ask(&self) -> Answer {
+        let [yes, no, other]: [Button; 3] = std::array::from_fn(|i| {
+            Button::new(self.buttons[i], move || {
+                NSApplication::sharedApplication(mtm())
+                    .stopModalWithCode(NSAlertFirstButtonReturn + isize::try_from(i).unwrap_or(1));
+            })
+        });
+        let (yes, no) = (yes.default(), no.cancel());
+        let w = Window::new(self.title, (FACTS_WIDTH, 200.0), false);
+        let area = TextArea::new(self.more.0);
+        area.set(self.more.1);
+        let text = area.view().height(150.0);
+        text.set_hidden(true);
+        let toggle = {
+            let text = text.clone();
+            Disclosure::new(self.more.0, move |open| {
+                text.set_hidden(!open);
+                if let Some(w) = text.0.window()
+                    && let Some(v) = w.contentView()
+                {
+                    super::window::fit(&w, v.fittingSize());
+                }
+            })
+        };
+        let mut rows: Vec<View> = self
+            .facts
+            .iter()
+            .map(|(name, value)| line(name, "", Some(Label::new(value, Style::Note).selectable().into())))
+            .collect();
+        rows.push(line(self.more.0, "", Some(toggle.view())));
+        rows.push(text);
+        let head = vec![
+            Label::new(self.title, Style::Heading).unbroken().into(),
+            Label::new(self.note, Style::Note).into(),
+        ];
+        let content = sections(
+            16.0,
+            vec![
+                row(12.0, Align::Center, vec![app_icon(40.0), column(2.0, head), spacer()]),
+                card(rows),
+                row(8.0, Align::Center, vec![other.view(), spacer(), no.view(), yes.view()]),
+            ],
+        );
+        w.hide_title();
+        w.set_content(&padded(content, 20.0, 20.0).width(FACTS_WIDTH));
+        w.fit();
+        #[cfg(debug_assertions)]
+        let _picture = (toggle.clone().click_for_picture(), picture(w.raw(), no.raw()));
         Answer::from_response(run_window(w.raw()), 3, 1)
     }
 }
@@ -198,6 +265,20 @@ fn picture(w: &NSWindow, cancel: &NSButton) -> Option<crate::runloop::Timer> {
     });
     timer.set(Some(crate::time::now() + 900 * mou_core::types::MS));
     Some(timer)
+}
+
+#[cfg(debug_assertions)]
+impl Disclosure {
+    /// Opens it before the picture, if the name of the file asks for that.
+    fn click_for_picture(self) -> Option<crate::runloop::Timer> {
+        PICTURE.with_borrow(|p| p.as_ref().is_some_and(|p| p.contains("-open-"))).then_some(())?;
+        let timer = crate::runloop::Timer::new(move || {
+            // SAFETY: a button accepts a click without a sender.
+            unsafe { self.raw().performClick(None) };
+        });
+        timer.set(Some(crate::time::now() + 300 * mou_core::types::MS));
+        Some(timer)
+    }
 }
 
 #[cfg(debug_assertions)]

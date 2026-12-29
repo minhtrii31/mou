@@ -11,6 +11,7 @@ pub mod menu;
 mod pages;
 mod prefs;
 mod removal;
+mod report;
 mod scope;
 pub(crate) mod setup;
 #[cfg(debug_assertions)]

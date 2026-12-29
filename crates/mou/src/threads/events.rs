@@ -143,6 +143,8 @@ struct Timers {
     health: Timer,
     /// The pointer has moved since the last look.
     hover: Timer,
+    /// Asks where the pointer is while the tap for movement rests.
+    follow: Timer,
     /// Windows have had time to open or close.
     opened: Timer,
     traces: Timer,
@@ -177,6 +179,9 @@ struct Worker {
     last_look: Ns,
     /// The timer for the next look is set.
     look_is_due: bool,
+    /// Where the pointer was at the last look.
+    looked: Point,
+    follow: Follow,
     /// The device that moved the pointer last.
     moved_by: Option<DeviceId>,
     pointer: Point,
@@ -194,11 +199,29 @@ struct Uses {
     focus: bool,
 }
 
+/// How mou notices that another app is under the pointer. Every event that passes through a tap costs time, so the
+/// tap only reports that a movement begins. After that, asking now and then is enough.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Follow {
+    /// The tap waits for a movement.
+    #[default]
+    Waiting,
+    /// A movement has begun, and the tap is about to go off.
+    Begun,
+    /// The tap is off. The pointer was somewhere else at this time.
+    Asking(Ns),
+}
+
 type Shared = Rc<RefCell<Worker>>;
 
 const HEALTH_INTERVAL: Ns = 5 * SEC;
 /// The window under the pointer is looked up at most this often.
 const LOOK_INTERVAL: Ns = 30 * MS;
+/// If the tap went off while it holds an event, the next one would overtake it. This is the gap between two.
+const HAND_BACK: Ns = 2 * MS;
+const FOLLOW_INTERVAL: Ns = 50 * MS;
+/// After this time in one place, the movement is over.
+const REST: Ns = 300 * MS;
 const FALLBACK_FRAME: Ns = 8 * MS;
 const LINK_SILENCE: Ns = 50 * MS;
 const MAX_PANICS: u32 = 3;
@@ -246,6 +269,8 @@ impl Worker {
                 uses: Uses::default(),
                 last_look: 0,
                 look_is_due: false,
+                looked: Point::default(),
+                follow: Follow::default(),
                 moved_by: None,
                 pointer: Point::default(),
                 capture: None,
@@ -267,6 +292,7 @@ impl Worker {
             frame: timer(Self::fallback_frame),
             health: timer(Self::health).with_leeway(HEALTH_INTERVAL / 5),
             hover: timer(Self::look_after_moving),
+            follow: timer(Self::follow),
             opened: timer(Self::look),
             traces: timer(Self::send_traces),
         });
@@ -404,6 +430,7 @@ impl Worker {
         }
         self.active = on;
         if !on {
+            self.stop_following();
             self.engine.release_all(time::now(), Release::Stop);
             self.capture = None;
             self.finish();
@@ -466,6 +493,11 @@ impl Worker {
         self.set_pointer(e.position());
         if motion {
             self.pointer_moved(t, device);
+            if matches!(kind, Kind::Move { drag: None, .. }) {
+                self.begin_following();
+            }
+        } else if self.uses.app && self.follow != Follow::Waiting && self.pointer != self.looked {
+            self.look_at_pointer(t);
         }
         let mods = e.mods().with(self.held_mods());
         if let Some(c) = &mut self.capture {
@@ -643,6 +675,10 @@ impl Worker {
             self.traces.extend(self.engine.take_traces());
         }
         let mut woke = false;
+        let every = self.needs_every_movement();
+        if (every || self.capture.is_some()) && self.follow != Follow::Waiting {
+            self.stop_following();
+        }
         if let Some(t) = &self.taps {
             // With only a trackpad and no rule for it, events do not even pass through mou.
             let needed = self.engine.is_needed()
@@ -653,9 +689,8 @@ impl Worker {
                 || !self.engine.buttons_idle();
             woke = needed && !t.buttons.is_enabled();
             t.buttons.enable(needed);
-            let watch_display = self.uses.display && self.displays.len() > 1;
-            let motion = self.engine.needs_motion() || self.uses.app || self.uses.focus || watch_display;
-            t.motion.enable(needed && motion);
+            let begins = self.uses.app && !matches!(self.follow, Follow::Asking(_));
+            t.motion.enable(needed && (every || begins));
             t.keys.enable(!self.held.is_empty());
         }
         if woke {
@@ -752,6 +787,55 @@ impl Worker {
         }
     }
 
+    /// Whether the start of a movement is not enough.
+    fn needs_every_movement(&self) -> bool {
+        let watch_display = self.uses.display && self.displays.len() > 1;
+        self.engine.needs_motion() || self.uses.focus || watch_display
+    }
+
+    fn begin_following(&mut self) {
+        let may = self.uses.app && self.capture.is_none() && !self.needs_every_movement();
+        if may && self.follow == Follow::Waiting {
+            self.follow = Follow::Begun;
+            if let Some(timers) = &self.timers {
+                timers.follow.set(Some(time::now() + HAND_BACK));
+            }
+        }
+    }
+
+    fn stop_following(&mut self) {
+        self.follow = Follow::Waiting;
+        if let Some(timers) = &self.timers {
+            timers.follow.set(None);
+        }
+    }
+
+    fn follow(&mut self) {
+        let now = time::now();
+        self.follow_to(now, post::pointer());
+        self.finish();
+        if self.follow == Follow::Waiting {
+            // Whatever moved until the tap was on again.
+            self.follow_to(now, post::pointer());
+        } else if let Some(timers) = &self.timers {
+            timers.follow.set(Some(now + FOLLOW_INTERVAL));
+        }
+    }
+
+    fn follow_to(&mut self, t: Ns, p: Option<Point>) {
+        let moved = p.filter(|p| *p != self.looked);
+        if let Some(p) = moved {
+            self.set_pointer(p);
+            self.look_at_pointer(t);
+        }
+        self.follow = match self.follow {
+            Follow::Begun => Follow::Asking(t),
+            Follow::Asking(_) if moved.is_some() => Follow::Asking(t),
+            Follow::Asking(since) if t < since + REST && self.uses.app => Follow::Asking(since),
+            _ => Follow::Waiting,
+        };
+    }
+
     fn look_after_moving(&mut self) {
         // A movement may have been quicker than the timer.
         if std::mem::take(&mut self.look_is_due) {
@@ -762,6 +846,7 @@ impl Worker {
     fn look_at_pointer(&mut self, t: Ns) {
         self.last_look = t;
         self.look_is_due = false;
+        self.looked = self.pointer;
         let focus = self.uses.focus.then(|| self.engine.settings(self.moved_by)).and_then(|s| {
             let p = &s.pointer;
             p.focus_follows.then_some(hover::Focus { delay: p.focus_delay, raise: p.focus_raise })
@@ -860,6 +945,48 @@ mod tests {
         assert_eq!(seen(), [(19.0, true)], "where it stopped");
         w.look_after_moving();
         assert_eq!(seen(), [], "nothing has moved since");
+    }
+
+    #[test]
+    fn a_movement_is_followed_until_the_pointer_rests() {
+        let (actions, _a) = channel();
+        let (hover, looks) = channel();
+        let app = "version = 1\n[[rule]]\nwhen.app = \"com.apple.Safari\"\nscroll.vertical.reverse = true\n";
+        let config = |more: &str| Arc::new(mou_core::config::parse(&format!("{app}{more}")).unwrap());
+        let repeat = RepeatTiming { delay: 1, interval: 1 };
+        let w = Worker::new(config(""), repeat, Arc::new(|_| ()), actions, hover);
+        let mut w = w.borrow_mut();
+        let _ = looks.try_iter().count();
+        let seen = || {
+            let all = looks.try_iter().filter_map(|m| match m {
+                hover::Message::Pointer { at, .. } => Some(at.x),
+                _ => None,
+            });
+            all.collect::<Vec<_>>()
+        };
+        let at = |x: f64| Some(Point { x, y: 0.0 });
+        w.pointer = Point { x: 1.0, y: 0.0 };
+        w.pointer_moved(SEC, None);
+        w.begin_following();
+        assert_eq!((w.follow, seen()), (Follow::Begun, vec![1.0]));
+        w.follow_to(SEC, at(1.0));
+        assert_eq!((w.follow, seen()), (Follow::Asking(SEC), vec![]));
+        let t = SEC + 50 * MS;
+        w.follow_to(t, at(9.0));
+        assert_eq!((w.follow, seen()), (Follow::Asking(t), vec![9.0]));
+        // A click tells the place, too, but only a look tells the app.
+        w.set_pointer(Point { x: 12.0, y: 0.0 });
+        w.follow_to(t + 50 * MS, at(12.0));
+        assert_eq!(seen(), [12.0]);
+        w.follow_to(t + 340 * MS, at(12.0));
+        assert_eq!(w.follow, Follow::Asking(t + 50 * MS));
+        w.follow_to(t + 350 * MS, at(12.0));
+        assert_eq!((w.follow, seen()), (Follow::Waiting, vec![]));
+
+        // Focus follows the pointer: every movement counts.
+        w.configure(config("[[rule]]\npointer.focus-follows-pointer = true\n"));
+        w.begin_following();
+        assert_eq!(w.follow, Follow::Waiting);
     }
 
     #[test]

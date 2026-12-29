@@ -60,3 +60,9 @@ pub fn resources() -> (u64, Ns) {
         (u.ri_phys_footprint, ns(u.ri_user_time + u.ri_system_time))
     }
 }
+
+/// For example "27.3.1 (26C91)".
+pub fn macos_build() -> String {
+    let all = objc2_foundation::NSProcessInfo::processInfo().operatingSystemVersionString().to_string();
+    all.trim_start_matches("Version ").replace("Build ", "")
+}

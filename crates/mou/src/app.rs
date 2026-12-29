@@ -72,6 +72,8 @@ pub struct Mouse {
 struct InputSession {
     inactive: Cell<bool>,
     observers: RefCell<Vec<MouseInput>>,
+    /// Whether the observers report movement, too.
+    motion: Cell<bool>,
 }
 
 impl InputSession {
@@ -196,6 +198,10 @@ pub fn on_event(e: Event) {
         Event::SessionInactive | Event::SessionActive => {
             a.input.inactive.set(e == Event::SessionInactive);
             a.update_input();
+            if e == Event::SessionActive {
+                // Another user has their own pointer speed.
+                a.timers.devices.set(Some(time::now() + SEC));
+            }
         }
         Event::FrontAppChanged => {
             // The pointer may be over another window now without having moved.
@@ -694,6 +700,7 @@ impl App {
     fn config_changed(&self) {
         self.schedule_update();
         self.events.send(Message::Config(self.config()));
+        self.observe_other_mice();
         self.update_profile();
         self.set_shortcuts();
         self.apply_settings();
@@ -945,15 +952,27 @@ impl App {
         if active {
             let devices = self.devices.borrow();
             let mice = || devices.list().filter(|(_, i)| i.kind == DeviceKind::Mouse);
-            // A single mouse is the sender of whatever has none. Only with several does it matter which one moved.
-            let several = mice().nth(1).is_some();
+            // Movement wakes this thread for every report of a mouse, so only if a rule needs to know which one moved.
+            let motion =
+                self.config().tells_apart(mice().map(|(_, i)| i).collect::<Vec<_>>().iter().copied());
+            self.input.motion.set(motion);
             for (id, info) in mice() {
-                if let Some(watcher) = inputs.watch(id, info, several) {
+                if let Some(watcher) = inputs.watch(id, info, motion) {
                     watchers.push(watcher);
                 }
             }
         }
         self.events.send(Message::Inputs(inputs));
+    }
+
+    /// A changed rule can make it matter which mouse moved, or no longer.
+    fn observe_other_mice(&self) {
+        let devices = self.devices.borrow();
+        let mice: Vec<_> = devices.list().map(|(_, i)| i).filter(|i| i.kind == DeviceKind::Mouse).collect();
+        let active = self.input.enabled(self.status.get());
+        if active && self.config().tells_apart(mice.iter().copied()) != self.input.motion.get() {
+            self.observe_mice(true);
+        }
     }
 
     fn rescan(&self) {

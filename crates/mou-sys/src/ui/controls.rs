@@ -482,6 +482,11 @@ impl Disclosure {
         Self(b)
     }
 
+    #[cfg(debug_assertions)]
+    pub(super) fn raw(&self) -> &NSButton {
+        &self.0
+    }
+
     pub fn set(&self, open: bool) {
         self.0.setState(if open { NSControlStateValueOn } else { NSControlStateValueOff });
     }

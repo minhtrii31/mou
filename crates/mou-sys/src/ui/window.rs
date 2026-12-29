@@ -406,15 +406,7 @@ impl Window {
     }
 
     pub(super) fn fit_to(&self, size: NSSize) {
-        let w = &self.window;
-        let old = w.frame();
-        let new = w.frameRectForContentRect(NSRect::new(NSPoint::new(0.0, 0.0), size)).size;
-        if (old.size.height - new.height).abs() < 0.5 && (old.size.width - new.width).abs() < 0.5 {
-            return;
-        }
-        let y = old.origin.y + old.size.height - new.height;
-        let to = NSRect::new(NSPoint::new(old.origin.x, y), NSSize::new(new.width, new.height));
-        w.setFrame_display_animate(to, true, w.isVisible() && super::animation_allowed());
+        fit(&self.window, size);
     }
 
     /// Ends editing, so that a half-typed value is saved.
@@ -628,6 +620,18 @@ impl Window {
         settle();
         snapshot(&self.window, file)
     }
+}
+
+/// Gives a window a new size. Its title bar stays where it is.
+pub(super) fn fit(w: &NSWindow, size: NSSize) {
+    let old = w.frame();
+    let new = w.frameRectForContentRect(NSRect::new(NSPoint::new(0.0, 0.0), size)).size;
+    if (old.size.height - new.height).abs() < 0.5 && (old.size.width - new.width).abs() < 0.5 {
+        return;
+    }
+    let y = old.origin.y + old.size.height - new.height;
+    let to = NSRect::new(NSPoint::new(old.origin.x, y), NSSize::new(new.width, new.height));
+    w.setFrame_display_animate(to, true, w.isVisible() && super::animation_allowed());
 }
 
 pub(super) fn snapshot(window: &NSWindow, file: &std::path::Path) -> bool {

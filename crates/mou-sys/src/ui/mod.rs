@@ -26,7 +26,7 @@ pub use controls::{
 };
 #[cfg(debug_assertions)]
 pub use dialog::picture_next;
-pub use dialog::{Answer, Offer, alert, choose_any, choose_file, choose_save, copy_text};
+pub use dialog::{Answer, Facts, Offer, alert, choose_any, choose_file, choose_save, copy_text};
 pub use layout::{
     Align, Holder, card, centered, column, empty, equal_row, group, line, line_from, live_line, padded, row,
     scroller, section, section_with, sections, spacer, warning, wide,

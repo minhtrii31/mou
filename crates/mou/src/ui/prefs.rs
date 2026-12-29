@@ -2,7 +2,7 @@
 
 use super::banner::Banner;
 use super::bind::{Builder, Cx, Range, Updates};
-use super::{removal, transfer, undo};
+use super::{removal, report, transfer, undo};
 use crate::app::{App, act, with};
 use mou_core::config::{Language, UpdateInterval};
 use mou_core::text::t;
@@ -74,6 +74,8 @@ impl Prefs {
         for (tab, build) in parts {
             let b = Builder::default();
             let (banner, content) = (Holder::default(), build(&b));
+            // Hidden only later, it would leave its gap when the tab opens for the first time.
+            banner.view().set_hidden(true);
             panes.push((tab.id, b.finish(), banner.clone()));
             views.push((tab, sections(20.0, vec![banner.view(), content])));
         }
@@ -243,7 +245,12 @@ fn updates(b: &Builder) -> View {
         status.set(if idle { rest } else { &message });
         check.set_enabled(idle);
     });
-    sections(20.0, vec![card(vec![wide(about)]), card(rows)])
+    let problem = line(
+        t("Something does not work?"),
+        t("Shows what the report says and asks first."),
+        Some(button(t("Report a Problem…"), report::open).into()),
+    );
+    sections(20.0, vec![card(vec![wide(about)]), card(rows), card(vec![problem])])
 }
 
 /// Returns the chosen button (update, later, or skip) and the preference for future updates.
